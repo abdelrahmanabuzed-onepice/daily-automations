@@ -56,7 +56,7 @@ daily_automations/
 Running directly from source without global install:
 
 ```powershell
-cd C:\Users\nuns\.gemini\antigravity\scratch\daily_automations
+cd daily-automations
 $env:PYTHONPATH = "src"
 ```
 

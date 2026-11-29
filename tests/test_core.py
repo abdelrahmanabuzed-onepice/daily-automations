@@ -606,6 +606,7 @@ def test_send_gmail_digest_dry_run_and_mocked_smtp(tmp_path: Path) -> None:
     cfg = AppConfig.from_workspace(tmp_path, load_dotenv=False)
     cfg.gmail_user = "me@example.com"
     cfg.gmail_app_pass = "app_secret_9999"
+    cfg.gmail_smtp_port = 465
 
     dry = send_gmail_digest(
         cfg,
@@ -658,6 +659,7 @@ def test_poll_daily_actions_readonly_scoped_imap_and_dedup(tmp_path: Path) -> No
     cfg = AppConfig.from_workspace(tmp_path, load_dotenv=False)
     cfg.gmail_user = "me@example.com"
     cfg.gmail_app_pass = "app_secret_9999"
+    cfg.gmail_smtp_port = 465
 
     assert poll_daily_actions(cfg, dry_run=True) == []
 
