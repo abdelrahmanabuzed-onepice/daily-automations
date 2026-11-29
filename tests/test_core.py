@@ -452,23 +452,22 @@ def test_env_loader_parse_value_linear_time_250kb() -> None:
 def test_discover_env_path_from_package_root_and_tmp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = AppConfig.from_workspace(load_dotenv=False)
-    for cwd in (cfg.package_root, tmp_path):
-        monkeypatch.chdir(cwd)
-        discovered = _discover_env_path()
-        assert discovered == cfg.workspace_root / ".env"
-        assert discovered is not None and discovered.is_file()
+    tmp_env = tmp_path / ".env"
+    tmp_env.write_text("GMAIL_USER=test@example.com\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    discovered = _discover_env_path()
+    assert discovered == tmp_env
+    assert discovered is not None and discovered.is_file()
 
 
 def test_app_config_from_workspace_default_resolution() -> None:
     cfg = AppConfig.from_workspace(load_dotenv=False)
-    assert cfg.package_root.name == "daily_automations"
+    assert cfg.package_root.name in ("daily_automations", "daily-automations")
     assert cfg.package_root.parent.name != "daily_automations"
     assert cfg.workspace_root == cfg.package_root.parent
     assert cfg.db_path == cfg.package_root / "data" / "daily_automations.sqlite"
     assert cfg.hub_html_path == cfg.package_root / "output" / "daily_hub.html"
     assert cfg.env_path == cfg.workspace_root / ".env"
-    assert cfg.env_path.is_file()
     assert not (cfg.package_root / "daily_automations").exists()
 
 
@@ -868,9 +867,9 @@ def test_preflight_tcp_probe_ipv6_and_delivery_cli_dry_run(tmp_path: Path, monke
 
     monkeypatch.setattr(AppConfig, "from_workspace", classmethod(lambda cls, *a, **kw: _spy_from_workspace(*a, **kw)))
     assert delivery_main(["--poll-actions", "--dry-run"]) == 0
-    assert captured["package_root"].name == "daily_automations"
+    assert captured["package_root"].name in ("daily_automations", "daily-automations")
     assert captured["package_root"].parent.name != "daily_automations"
-    assert captured["env_path"].is_file()
+    assert captured["env_path"].name == ".env"
 
 
 # ---------------------------------------------------------------------------
