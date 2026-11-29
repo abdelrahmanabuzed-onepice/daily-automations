@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "daily-automations"
+version = "1.0.0"
+description = "Personal production daily automations for opportunity radar, technical mastery, and mobile+laptop delivery."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Abdelrahman Abouzed" }]
+dependencies = []
+
+[project.optional-dependencies]
+scraping = [
+    "requests>=2.28.0",
+    "beautifulsoup4>=4.11.0",
+    "lxml>=4.9.0",
+]
+
+[project.scripts]
+r1-radar = "daily_automations.r1_radar.runner:main"
+r2-mastery = "daily_automations.r2_mastery.runner:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

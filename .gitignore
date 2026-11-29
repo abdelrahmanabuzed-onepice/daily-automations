@@ -1,0 +1,21 @@
+# Runtime data & generated outputs
+data/
+output/
+*.sqlite
+*.sqlite*
+*.db
+*.db*
+
+# Secrets
+.env
+*.env
+*.key
+*.pem
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
