@@ -5,7 +5,22 @@ from pathlib import Path
 from daily_automations.core.config import AppConfig
 from daily_automations.core.ip_redactor import redact_data
 
-KEYWORDS = {'python', 'automation', 'scraping', 'scraper', 'sqlite', 'security', 'network', 'cli', 'fastapi', 'windows', 'support', 'بايثون', 'أتمتة', 'شبكات', 'سكرايبنج', 'بيانات'}
+CORE_TECH_KEYWORDS = {
+    'python', 'automation', 'scraping', 'scraper', 'playwright', 'selenium',
+    'sqlite', 'security', 'cybersecurity', 'network', 'cli', 'fastapi',
+    'windows', 'linux', 'smtp', 'imap', 'pdf', 'csv', 'etl', 'bot',
+    'بايثون', 'أتمتة', 'شبكات', 'سكرايبنج', 'سكريبت', 'بوت', 'أمن',
+}
+SECONDARY_KEYWORDS = {'support', 'data', 'excel', 'بيانات', 'دعم'}
+KEYWORDS = CORE_TECH_KEYWORDS | SECONDARY_KEYWORDS
+OFF_DOMAIN_KEYWORDS = {
+    'مونتير', 'افتر', 'جرافيك', 'سوشيال', 'مطاعم', 'بقالة',
+    'ووردبريس', 'شعار', 'لوجو', 'ترجمة', 'مقالات', 'فيديو', 'تصميم',
+}
+_REPO_MATCH_STOPWORDS = {
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'into',
+    'من', 'في', 'على', 'إلى', 'عن', 'مع', 'أو', 'ما', 'لا', 'أن', 'هذا', 'هذه', 'بيانات',
+}
 
 
 def _tokens(text):
@@ -36,10 +51,20 @@ def score_and_match_leads(leads, workspace_root=None, templates_path=None):
     for original in leads:
         lead = dict(original)
         words = _tokens(str(lead.get('title', '')) + ' ' + str(lead.get('description', lead.get('summary', ''))))
-        matches = sorted(((len(words.intersection(repo['keywords'])), repo['name']) for repo in catalog), reverse=True)
-        lead['matched_repos'] = [name for score, name in matches[:3] if score > 0]
-        lead['score'] = min(100, len(words & KEYWORDS) * 10)
-        lead['skills'] = sorted(words & KEYWORDS)
+        meaningful_words = words - _REPO_MATCH_STOPWORDS
+        core_hits = words & CORE_TECH_KEYWORDS
+        secondary_hits = words & SECONDARY_KEYWORDS
+        off_domain_hits = words & OFF_DOMAIN_KEYWORDS
+        matches = sorted(
+            ((len(meaningful_words.intersection(repo['keywords'])), repo['name']) for repo in catalog),
+            reverse=True,
+        )
+        lead['matched_repos'] = [name for score, name in matches[:3] if score > 0] if core_hits else []
+        raw_score = len(core_hits) * 20 + (len(secondary_hits) * 10 if core_hits else len(secondary_hits) * 2)
+        if off_domain_hits and not core_hits:
+            raw_score = max(0, raw_score - len(off_domain_hits) * 15)
+        lead['score'] = min(100, raw_score)
+        lead['skills'] = sorted(core_hits | (secondary_hits if core_hits else set()))
         title = lead.get('title') or 'Python automation project'
         evidence = ', '.join(lead['matched_repos'])
         reference_en = f' Relevant portfolio projects: {evidence}.' if evidence else ''
