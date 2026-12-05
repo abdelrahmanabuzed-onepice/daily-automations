@@ -263,12 +263,13 @@ def scrape_mostaql(url=None, timeout=5.0, no_network=False):
 def scrape_wuzzuf(url=None, timeout=5.0, no_network=False):
     url = url or os.environ.get('WUZZUF_URL', 'https://wuzzuf.net/search/jobs/?q=python%20automation')
     page = fetch_page(url, timeout, no_network)
-    if page['status'] == 'blocked':
+    entries = parse_wuzzuf_html(page['html'], url) if page['status'] == 'ok' else []
+    if page['status'] == 'blocked' or (page['status'] == 'ok' and not entries):
         api_url = os.environ.get('WUZZUF_API_URL', 'https://wuzzuf.net/api/job?q=python')
         api_page = fetch_page(api_url, timeout, no_network, headers={'Accept': 'application/vnd.api+json, application/json, */*'})
         if api_page['status'] == 'ok':
             return parse_wuzzuf_json(api_page['html'], 'https://wuzzuf.net')
-    return parse_wuzzuf_html(page['html'], url)
+    return entries
 
 
 def scrape_remoteok(url=None, timeout=8.0, no_network=False):
@@ -304,8 +305,8 @@ def collect_opportunities_report(no_network=False, timeout=5.0):
         html_or_body = page.pop('html')
         entries = parse(html_or_body, url) if name in ('mostaql', 'wuzzuf') else parse(html_or_body)
 
-        # Wuzzuf HTML search is Cloudflare-protected (403); fall back to JSON:API when available.
-        if name == 'wuzzuf' and page['status'] == 'blocked':
+        # Wuzzuf HTML search is Cloudflare-protected (403 or empty challenge HTML); fall back to JSON:API.
+        if name == 'wuzzuf' and (page['status'] == 'blocked' or (page['status'] == 'ok' and not entries)):
             api_url = os.environ.get('WUZZUF_API_URL', 'https://wuzzuf.net/api/job?q=python')
             api_page = fetch_page(
                 api_url,

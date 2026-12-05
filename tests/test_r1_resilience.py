@@ -93,3 +93,32 @@ def test_wuzzuf_403_falls_back_to_json_api_when_available(monkeypatch):
     assert report["sources"]["wuzzuf"]["fallback"] == "wuzzuf_api"
     assert report["sources"]["remoteok"]["listing_count"] == 1
     assert report["sources"]["weworkremotely"]["listing_count"] == 1
+
+
+def test_wuzzuf_empty_challenge_html_also_falls_back_to_json_api(monkeypatch):
+    def fake_fetch(url, *args, **kwargs):
+        if "wuzzuf.net/search" in url:
+            return {"status": "ok", "http_status": 200, "html": "<html><body>Just a moment...</body></html>"}
+        if "wuzzuf.net/api/job" in url:
+            return {
+                "status": "ok",
+                "http_status": 200,
+                "html": json.dumps({
+                    "data": [{
+                        "attributes": {
+                            "title": "IT Support Engineer",
+                            "uri": "jobs/p/abc-it-support-cairo",
+                            "description": "<p>Windows and TCP/IP</p>",
+                        }
+                    }]
+                }),
+            }
+        return {"status": "ok", "http_status": 200, "html": ""}
+
+    monkeypatch.setattr(scrapers, "fetch_page", fake_fetch)
+    wuzzuf_leads = scrapers.scrape_wuzzuf()
+    assert len(wuzzuf_leads) == 1
+    assert wuzzuf_leads[0]["title"] == "IT Support Engineer"
+    report = scrapers.collect_opportunities_report()
+    assert report["sources"]["wuzzuf"]["status"] == "ok"
+    assert report["sources"]["wuzzuf"]["fallback"] == "wuzzuf_api"
