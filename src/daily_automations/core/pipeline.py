@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 from daily_automations.core.config import AppConfig
@@ -41,6 +42,22 @@ def read_snapshot(path):
         return None
 
 
+def _safe_stdout_print(text, fallback_ascii=None):
+    if hasattr(sys.stdout, 'reconfigure'):
+        try:
+            sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        except (OSError, ValueError):
+            pass
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        if fallback_ascii is not None:
+            print(fallback_ascii)
+        else:
+            enc = getattr(sys.stdout, 'encoding', None) or 'ascii'
+            print(text.encode(enc, errors='replace').decode(enc, errors='replace'))
+
+
 def write_reports(name, payload, config, args):
     payload = redact_data(payload)
     # Reports are sanitized before any disk write or delivery.
@@ -66,5 +83,11 @@ def write_reports(name, payload, config, args):
         payload['status'] = 'degraded'
     payload = redact_data(payload)
     snapshot.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
-    print(json.dumps(payload, ensure_ascii=False) if args.json else name.upper() + ': ' + payload['status'] + ' — ' + str(config.hub_html_path))
+    if args.json:
+        _safe_stdout_print(
+            json.dumps(payload, ensure_ascii=False),
+            fallback_ascii=json.dumps(payload, ensure_ascii=True),
+        )
+    else:
+        _safe_stdout_print(name.upper() + ': ' + payload['status'] + ' — ' + str(config.hub_html_path))
     return payload

@@ -8,19 +8,60 @@ from daily_automations.core.ip_redactor import redact_data, redact_public_ips
 CORE_TECH_KEYWORDS = {
     'python', 'automation', 'scraping', 'scraper', 'playwright', 'selenium',
     'sqlite', 'sql', 'postgres', 'postgresql', 'mysql', 'mongodb', 'redis',
-    'security', 'cybersecurity', 'network', 'cli', 'fastapi', 'django', 'flask',
+    'security', 'cybersecurity', 'infosec', 'appsec', 'pentest', 'cryptography',
+    'network', 'cli', 'fastapi', 'django', 'flask', 'microservices',
     'windows', 'linux', 'smtp', 'imap', 'pdf', 'csv', 'etl', 'bot', 'qa',
     'pytest', 'api', 'webhook', 'webhooks', 'json', 'xml', 'regex',
-    'dotnet', 'csharp', 'sysadmin', 'devops', 'docker', 'kubernetes', 'git',
-    'github', 'bash', 'powershell', 'cloud', 'aws', 'azure',
+    'dotnet', 'csharp', 'sysadmin', 'devops', 'sre', 'docker', 'kubernetes', 'git',
+    'github', 'bash', 'powershell', 'cloud', 'aws', 'azure', 'golang', 'rust',
     'backend', 'frontend', 'fullstack', 'software', 'developer', 'engineer',
-    'typescript', 'javascript', 'react', 'node', 'nodejs', 'llm', 'rag', 'ai',
-    'بايثون', 'أتمتة', 'اتمتة', 'شبكات', 'سكرايبنج', 'سكريبت', 'بوت', 'أمن',
-    'برمجة', 'برمجية', 'برمجي', 'مبرمج', 'مطور',
+    'typescript', 'javascript', 'react', 'node', 'nodejs', 'flutter', 'android', 'ios',
+    'databricks', 'mlops', 'llm', 'rag', 'ai',
+    'بايثون', 'أتمتة', 'اتمتة', 'شبكات', 'سكرايبنج', 'سكريبت', 'بوت', 'أمن', 'سيبراني',
+    'برمجة', 'برمجية', 'برمجي', 'برمجيات', 'مبرمج', 'مطور',
 }
 PASSIVE_TECH_KEYWORDS = {'pdf', 'csv'}
 SECONDARY_KEYWORDS = {'support', 'data', 'excel', 'بيانات', 'دعم'}
 KEYWORDS = CORE_TECH_KEYWORDS | SECONDARY_KEYWORDS
+STRICT_ENGINEERING_TITLE_WORDS = {
+    'python', 'developer', 'engineer', 'programmer', 'devops', 'sre', 'sysadmin',
+    'administrator', 'qa', 'automation', 'backend', 'frontend', 'fullstack',
+    'scraping', 'scraper', 'security', 'cybersecurity', 'infosec', 'appsec',
+    'pentest', 'cryptography', 'mlops', 'databricks', 'fastapi', 'django', 'flask',
+    'react', 'typescript', 'nodejs', 'flutter', 'android', 'ios', 'magento', 'cad',
+    'golang', 'rust', 'dotnet', 'csharp',
+    'بايثون', 'مطور', 'مبرمج', 'برمجة', 'برمجية', 'برمجي', 'برمجيات',
+    'سكرايبنج', 'سكريبت', 'بوت', 'أتمتة', 'اتمتة', 'شبكات', 'أمن', 'سيبراني',
+}
+TECH_ARCHITECT_CONTEXT_WORDS = {
+    'data', 'cloud', 'software', 'platform', 'solutions', 'systems', 'system',
+    'security', 'network', 'ai', 'enterprise',
+}
+PHYSICAL_ENGINEERING_TITLE_WORDS = {
+    'civil', 'structural', 'transmission', 'mechanical', 'electrical',
+    'geotechnical', 'hvac', 'معماري', 'معمارية', 'إنشائي', 'انشائي', 'مدني',
+    'ميكانيكا', 'ميكانيكي',
+}
+PHYSICAL_OVERRIDE_TECH_WORDS = {
+    'python', 'software', 'cloud', 'network', 'security', 'automation',
+    'backend', 'frontend', 'fullstack', 'api', 'برمجة', 'بايثون', 'أتمتة', 'مطور', 'مبرمج',
+}
+NON_TECH_TITLE_PHRASES = (
+    'account executive', 'sales development', 'sales representative',
+    'business development', 'capture manager', 'partnerships operations',
+    'engagement manager', 'events manager', 'strategic events',
+    'marketing manager', 'change management', 'business consultant',
+    'management consultant', 'financial controller', 'total rewards',
+    'story writer', 'language coach', 'care specialist', 'data strategy',
+    'talent acquisition', 'human resources', 'customer success',
+    'account manager', 'project manager', 'program manager', 'senior manager',
+)
+NON_TECH_TITLE_WORDS = {
+    'sales', 'marketer', 'marketing', 'accountant', 'accounting', 'controller',
+    'recruiter', 'recruiting', 'writer', 'copywriter', 'translator',
+    'coach', 'teacher', 'tutor', 'consultant', 'consulting', 'compensation',
+    'events',
+}
 OFF_DOMAIN_KEYWORDS = {
     # Video ads / editing / graphic design / branding
     'مونتير', 'مونتاج', 'افتر', 'افكت', 'جرافيك', 'سوشيال', 'فيديو', 'تصميم',
@@ -29,28 +70,30 @@ OFF_DOMAIN_KEYWORDS = {
     'تيكتوك', 'ugc', 'tiktok', 'video', 'editing', 'editor', 'graphic', 'graphics',
     'photoshop', 'illustrator', 'logo', 'branding', 'poster', 'reel', 'reels',
     'designer',
-    # Marketing / media buying / lead gen / e-commerce store ops
+    # Marketing / media buying / lead gen / sales / e-commerce store ops
     'تسويق', 'تسويقية', 'تسويقي', 'مسوق', 'ميديا', 'باير', 'حملة', 'حملات',
     'زوار', 'مبيعات', 'استقطاب', 'عملاء', 'متاجر', 'إنستغرام', 'انستغرام', 'سناب',
     'مطاعم', 'مقاهي', 'بقالة', 'ووردبريس', 'marketing', 'marketer', 'media',
-    'buyer', 'seo', 'ads', 'ad', 'campaign', 'leads',
-    # Copywriting / content / academic writing / translation / voiceover
+    'buyer', 'seo', 'ads', 'ad', 'campaign', 'leads', 'sales', 'sdr', 'bdr',
+    'recruiter', 'recruiting',
+    # Copywriting / content / academic writing / translation / voiceover / coaching
     'كتابة', 'مقال', 'مقالات', 'محتوى', 'صياغة', 'بحثية', 'أكاديمي', 'اكاديمي',
     'ترجمة', 'معلق', 'معلقين', 'معلقات', 'صوتي', 'صوتيات', 'تعليق',
-    'copywriting', 'copywriter', 'content', 'writer', 'article', 'articles',
-    'proofreading', 'translation', 'voiceover',
-    # Architecture / interior design / construction
+    'copywriting', 'copywriter', 'content', 'writer', 'story', 'article', 'articles',
+    'proofreading', 'translation', 'voiceover', 'coach', 'teacher', 'tutor',
+    # Architecture / interior design / construction / physical engineering
     'معماري', 'معمارية', 'معمار', 'داخلي', 'خارجي', 'فيلا', 'مبنى', 'مخطط',
-    'مخططات', 'انشاء', 'إنشاء', 'اعمدة', 'أعمدة', 'ديكور', 'مقاولات', 'مسطحات',
-    'كونتينرات', 'architecture', 'architectural', 'architect', 'interior',
-    'exterior', 'autocad', 'revit', '3dmax', 'sketchup', 'villa', 'building',
-    # Arabic-grammar-only / linguistic review
+    'مخططات', 'إنشائي', 'انشائي', 'الإنشاء', 'الانشاء', 'اعمدة', 'أعمدة', 'ديكور',
+    'مقاولات', 'مسطحات', 'كونتينرات', 'عقارات', 'architecture', 'architectural',
+    'architect', 'interior', 'exterior', 'autocad', 'revit', '3dmax', 'sketchup',
+    'villa', 'building',
+    # Arabic-grammar-only / linguistic / religious / math education review
     'نحو', 'النحو', 'نحوي', 'إعراب', 'اعراب', 'صرف', 'لغة', 'عربية',
-    'الاشتراطات', 'بلدية', 'أدوات', 'النفي', 'الاستثناء', 'الشرط',
+    'الاشتراطات', 'بلدية', 'النفي', 'الاستثناء', 'الشرط',
     'محكم', 'محكّم', 'لغوي', 'لغوية', 'إملائي', 'املائي',
-    'grammar', 'arabic', 'linguistics',
+    'grammar', 'arabic', 'linguistics', 'رياضيات', 'تفسير', 'حديث', 'فقه', 'شرعي',
     # Non-tech accounting / hospitality / investment
-    'محاسب', 'محاسبة', 'فندق', 'استثمارية',
+    'محاسب', 'محاسبة', 'فندق', 'استثمارية', 'accountant', 'accounting',
 }
 _REPO_MATCH_STOPWORDS = {
     'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'into',
@@ -80,20 +123,50 @@ def load_capability_catalog(workspace_root=None):
     return redact_data(catalog)
 
 
+def _is_non_tech_title_role(title_lower, title_words):
+    """Detect non-technical corporate/creative/civil titles whose company bio may mention tech."""
+    if title_words & PHYSICAL_ENGINEERING_TITLE_WORDS:
+        if not (title_words & PHYSICAL_OVERRIDE_TECH_WORDS):
+            return True
+
+    has_strict_tech_title = bool(title_words & STRICT_ENGINEERING_TITLE_WORDS)
+    if not has_strict_tech_title and 'architect' in title_words:
+        if (title_words & TECH_ARCHITECT_CONTEXT_WORDS) and not (title_words & PHYSICAL_ENGINEERING_TITLE_WORDS):
+            has_strict_tech_title = True
+
+    if has_strict_tech_title:
+        return False
+
+    if any(phrase in title_lower for phrase in NON_TECH_TITLE_PHRASES):
+        return True
+    if title_words & NON_TECH_TITLE_WORDS:
+        return True
+    return False
+
+
 def score_and_match_leads(leads, workspace_root=None, templates_path=None):
     catalog = load_capability_catalog(workspace_root)
     ranked = []
     for original in leads:
         lead = dict(original)
-        words = _tokens(str(lead.get('title', '')) + ' ' + str(lead.get('description', lead.get('summary', ''))))
+        title_text = str(lead.get('title', '') or '')
+        desc_text = str(lead.get('description', lead.get('summary', '')) or '')
+        title_lower = title_text.lower()
+        title_words = _tokens(title_lower)
+        desc_words = _tokens(desc_text)
+        words = title_words | desc_words
         meaningful_words = words - _REPO_MATCH_STOPWORDS
         core_hits = words & CORE_TECH_KEYWORDS
+        title_core_hits = title_words & CORE_TECH_KEYWORDS
         secondary_hits = words & SECONDARY_KEYWORDS
         off_domain_hits = words & OFF_DOMAIN_KEYWORDS
         # Passive format tokens (e.g. pdf/csv) surrounded by strong off-domain noise are not engineering gigs.
         only_passive_core = bool(core_hits) and core_hits <= PASSIVE_TECH_KEYWORDS
-        suppressed_noise = (not core_hits and bool(off_domain_hits)) or (
-            only_passive_core and len(off_domain_hits) >= 2
+        non_tech_title_role = _is_non_tech_title_role(title_lower, title_words)
+        suppressed_noise = (
+            non_tech_title_role
+            or (not core_hits and bool(off_domain_hits))
+            or (only_passive_core and len(off_domain_hits) >= 2)
         )
         effective_core_hits = set() if suppressed_noise else core_hits
         matches = sorted(
@@ -104,7 +177,11 @@ def score_and_match_leads(leads, workspace_root=None, templates_path=None):
         if suppressed_noise:
             raw_score = 0
         elif effective_core_hits:
-            raw_score = len(effective_core_hits) * 20 + len(secondary_hits) * 10
+            raw_score = (
+                len(effective_core_hits) * 20
+                + len(secondary_hits) * 10
+                + (10 if title_core_hits else 0)
+            )
         else:
             raw_score = len(secondary_hits) * 2
         lead['score'] = min(100, raw_score)
@@ -156,7 +233,8 @@ def format_top_tech_markdown(leads, limit=10):
         return redact_public_ips('\n'.join(lines).rstrip() + '\n')
 
     for idx, lead in enumerate(top_leads, start=1):
-        title = redact_public_ips(str(lead.get('title') or 'Untitled Technical Opportunity')).strip()
+        raw_title = redact_public_ips(str(lead.get('title') or 'Untitled Technical Opportunity'))
+        title = re.sub(r'\s+', ' ', raw_title).strip() or 'Untitled Technical Opportunity'
         platform = redact_public_ips(str(lead.get('platform') or 'unknown')).strip().upper()
         score = int(round(float(lead.get('score') or 0)))
         repos = ', '.join(redact_public_ips(str(r)) for r in (lead.get('matched_repos') or [])) or 'None'

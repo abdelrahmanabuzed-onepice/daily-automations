@@ -1,4 +1,5 @@
 """Bounded public listing readers. Network failures produce empty results."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -300,7 +301,9 @@ def collect_opportunities_report(no_network=False, timeout=5.0):
         ('remoteok', os.environ.get('REMOTEOK_URL', 'https://remoteok.com/api'), parse_remoteok_json, {'Accept': 'application/json'}),
         ('weworkremotely', os.environ.get('WWR_RSS_URL', 'https://weworkremotely.com/categories/remote-programming-jobs.rss'), parse_rss_xml, {'Accept': 'application/rss+xml, application/xml, text/xml, */*'}),
     )
-    for name, url, parse, extra_headers in source_specs:
+
+    def _collect_source(spec):
+        name, url, parse, extra_headers = spec
         page = fetch_page(url, timeout=timeout, no_network=no_network, headers=extra_headers)
         html_or_body = page.pop('html')
         entries = parse(html_or_body, url) if name in ('mostaql', 'wuzzuf') else parse(html_or_body)
@@ -324,6 +327,15 @@ def collect_opportunities_report(no_network=False, timeout=5.0):
         page['listing_count'] = len(entries)
         if page['status'] == 'ok' and not entries:
             page['status'] = 'empty_or_changed'
+        return name, page, entries
+
+    if no_network:
+        results = [_collect_source(spec) for spec in source_specs]
+    else:
+        with ThreadPoolExecutor(max_workers=len(source_specs)) as pool:
+            results = list(pool.map(_collect_source, source_specs))
+
+    for name, page, entries in results:
         sources[name] = page
         leads.extend(entries)
     return {'leads': leads, 'sources': sources}

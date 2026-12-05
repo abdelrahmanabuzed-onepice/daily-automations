@@ -212,3 +212,111 @@ def test_write_reports_r1_exports_r1_top_tech_md(tmp_path):
     assert "تصميم داخلي لفيلا" not in content
     assert "1.1.1.1" not in content
     assert json.loads((config.output_dir / "r1_latest.json").read_text(encoding="utf-8"))["leads"][0]["is_technical"] is True
+
+
+def test_non_tech_corporate_roles_with_tech_boilerplate_are_zeroed(tmp_path):
+    _create_dummy_repo(tmp_path, "daily_automations", "Python AI security software cloud AWS Azure")
+    leads = [
+        {
+            "lead_id": "sales_ae",
+            "platform": "remoteok",
+            "title": "Commercial Account Executive, Named - East",
+            "description": "sales GitLab DevSecOps platform for developer productivity, security, AI, and software.",
+        },
+        {
+            "lead_id": "mkt_mgr",
+            "platform": "remoteok",
+            "title": "Marketing Manager, Startup and Ecosystem",
+            "description": "marketing partner with AWS and Azure startup teams to grow data program.",
+        },
+        {
+            "lead_id": "chg_consult",
+            "platform": "remoteok",
+            "title": "Transformation and Change Management Consultant",
+            "description": "devops consulting helping investors deploy AI, data, and software.",
+        },
+        {
+            "lead_id": "story_writer",
+            "platform": "weworkremotely",
+            "title": "Crazy Maple Studio: AI-Assisted Story Writer (1099 Contract)",
+            "description": "Write serialized romance stories with AI assistance.",
+        },
+        {
+            "lead_id": "fin_ctrl",
+            "platform": "weworkremotely",
+            "title": "WeVote: Financial Controller 1",
+            "description": "Accounting and finance operations. For your security apply via portal.",
+        },
+        {
+            "lead_id": "civil_eng",
+            "platform": "remoteok",
+            "title": "Senior Civil/Structural Forensic Engineer",
+            "description": "Forensic architecture and structural data analysis.",
+        },
+        {
+            "lead_id": "real_arch",
+            "platform": "weworkremotely",
+            "title": "ProArch: Data Platform Architect",
+            "description": "Design enterprise ETL, data platforms, AI, and security standards.",
+        },
+        {
+            "lead_id": "ar_bot",
+            "platform": "mostaql",
+            "title": "إنشاء مساعد ذكي بأدوات بايثون",
+            "description": "أبحث عن مطور لإنشاء أدوات بايثون وربط API وذكاء اصطناعي AI.",
+        },
+    ]
+
+    ranked = score_and_match_leads(leads, workspace_root=tmp_path)
+    by_id = {item["lead_id"]: item for item in ranked}
+
+    for noise_id in ("sales_ae", "mkt_mgr", "chg_consult", "story_writer", "fin_ctrl", "civil_eng"):
+        assert by_id[noise_id]["score"] == 0, f"Expected 0 for {noise_id}, got {by_id[noise_id]}"
+        assert by_id[noise_id]["is_technical"] is False
+        assert by_id[noise_id]["matched_repos"] == []
+        assert by_id[noise_id]["skills"] == []
+
+    assert by_id["real_arch"]["is_technical"] is True
+    assert by_id["real_arch"]["score"] >= 60
+    assert by_id["ar_bot"]["is_technical"] is True
+    assert by_id["ar_bot"]["score"] >= 60
+
+
+def test_format_top_tech_markdown_collapses_multiline_titles():
+    md = format_top_tech_markdown([
+        {
+            "lead_id": "t_ml",
+            "platform": "remoteok",
+            "title": "Senior Python\nAutomation\tEngineer",
+            "score": 90,
+            "matched_repos": ["daily_automations"],
+            "skills": ["python", "automation"],
+            "url": "https://remoteok.com/jobs/1",
+            "pitch_en": "Pitch EN",
+            "pitch_ar": "Pitch AR",
+            "is_technical": True,
+        }
+    ])
+    assert "## 1. Senior Python Automation Engineer" in md
+
+
+def test_write_reports_json_handles_arabic_under_cp1252_stdout(tmp_path, monkeypatch):
+    import io
+
+    config = AppConfig.from_workspace(tmp_path)
+    config.ensure_dirs()
+    raw_buf = io.BytesIO()
+    cp1252_stream = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+    monkeypatch.setattr("sys.stdout", cp1252_stream)
+
+    args = SimpleNamespace(send_email=False, dry_run=True, json=True)
+    payload = write_reports(
+        "r1",
+        {"status": "ok", "leads": [{"title": "مطور بايثون", "pitch_ar": "مرحبا"}]},
+        config,
+        args,
+    )
+    cp1252_stream.flush()
+    out = raw_buf.getvalue().decode("utf-8", errors="replace")
+    assert payload["status"] == "ok"
+    assert json.loads(out)["leads"][0]["title"] == "مطور بايثون"
