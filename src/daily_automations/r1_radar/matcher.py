@@ -7,8 +7,9 @@ from daily_automations.core.ip_redactor import redact_data
 
 CORE_TECH_KEYWORDS = {
     'python', 'automation', 'scraping', 'scraper', 'playwright', 'selenium',
-    'sqlite', 'security', 'cybersecurity', 'network', 'cli', 'fastapi',
-    'windows', 'linux', 'smtp', 'imap', 'pdf', 'csv', 'etl', 'bot',
+    'sqlite', 'sql', 'security', 'cybersecurity', 'network', 'cli', 'fastapi',
+    'windows', 'linux', 'smtp', 'imap', 'pdf', 'csv', 'etl', 'bot', 'qa',
+    'pytest', 'api', 'dotnet', 'csharp', 'sysadmin', 'devops',
     'بايثون', 'أتمتة', 'شبكات', 'سكرايبنج', 'سكريبت', 'بوت', 'أمن',
 }
 SECONDARY_KEYWORDS = {'support', 'data', 'excel', 'بيانات', 'دعم'}

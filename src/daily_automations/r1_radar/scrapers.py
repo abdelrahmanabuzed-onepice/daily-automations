@@ -1,24 +1,47 @@
 """Bounded public listing readers. Network failures produce empty results."""
 import hashlib
+import json
 import os
+import re
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
-from urllib.error import HTTPError
 
 from daily_automations.core.ip_redactor import redact_data
 
+_DEFAULT_HEADERS = {
+    'User-Agent': (
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+        'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+    ),
+    'Accept': 'text/html,application/json,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9,ar;q=0.8',
+}
+_TAG_RE = re.compile(r'<[^>]+>')
+_WS_RE = re.compile(r'\s+')
 
-def fetch_page(url, timeout=5.0, no_network=False):
+
+def _strip_html(text):
+    if not text:
+        return ''
+    return _WS_RE.sub(' ', _TAG_RE.sub(' ', str(text))).strip()
+
+
+def fetch_page(url, timeout=5.0, no_network=False, headers=None):
     if no_network:
         return {'status': 'offline', 'html': ''}
     if urlsplit(url).scheme not in {'http', 'https'}:
         return {'status': 'error', 'html': '', 'error': 'unsupported_scheme'}
+    req_headers = dict(_DEFAULT_HEADERS)
+    if headers:
+        req_headers.update(headers)
     try:
-        req = Request(url, headers={'User-Agent': 'DailyAutomations/1.0 (personal opportunity reader)', 'Accept': 'text/html,application/json'})
+        req = Request(url, headers=req_headers)
         with urlopen(req, timeout=timeout) as response:
-            return {'status': 'ok', 'http_status': response.status,
-                    'html': response.read(2_000_001)[:2_000_000].decode('utf-8', errors='replace')}
+            body = response.read(2_000_001)[:2_000_000].decode('utf-8', errors='replace')
+            return {'status': 'ok', 'http_status': response.status, 'html': body}
     except HTTPError as exc:
         status = exc.code
         exc.close()
@@ -27,8 +50,8 @@ def fetch_page(url, timeout=5.0, no_network=False):
         return {'status': 'error', 'html': '', 'error': type(exc).__name__}
 
 
-def fetch_html(url, timeout=5.0, no_network=False):
-    return fetch_page(url, timeout, no_network)['html']
+def fetch_html(url, timeout=5.0, no_network=False, headers=None):
+    return fetch_page(url, timeout, no_network, headers=headers)['html']
 
 
 class _Node:
@@ -114,6 +137,124 @@ def parse_wuzzuf_html(html_doc, base_url='https://wuzzuf.net'):
     return _parse(html_doc, 'wuzzuf', base_url)
 
 
+def parse_wuzzuf_json(raw_doc, base_url='https://wuzzuf.net'):
+    if not raw_doc:
+        return []
+    try:
+        payload = json.loads(raw_doc)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
+        return []
+    leads, seen = [], set()
+    for item in payload['data'][:40]:
+        if not isinstance(item, dict):
+            continue
+        attrs = item.get('attributes') if isinstance(item.get('attributes'), dict) else {}
+        title = str(attrs.get('title') or '').strip()
+        rel_uri = str(attrs.get('uri') or '').strip()
+        if not rel_uri and attrs.get('slug'):
+            rel_uri = f"jobs/p/{attrs['slug']}"
+        if not title or not rel_uri:
+            continue
+        url = urljoin(base_url.rstrip('/') + '/', rel_uri.lstrip('/'))
+        if urlsplit(url).scheme not in {'http', 'https'} or url in seen:
+            continue
+        seen.add(url)
+        desc = _strip_html(attrs.get('description') or attrs.get('requirements') or '')
+        lead_id = 'wuzzuf_' + hashlib.sha256(url.encode()).hexdigest()[:20]
+        record = {
+            'id': lead_id,
+            'lead_id': lead_id,
+            'platform': 'wuzzuf',
+            'title': title,
+            'url': url,
+            'description': desc[:800],
+            'summary': desc[:400],
+        }
+        if attrs.get('workTypes'):
+            record['location_or_budget'] = str(attrs.get('workTypes'))
+        leads.append(record)
+    return redact_data(leads)
+
+
+def parse_remoteok_json(raw_doc, base_url='https://remoteok.com', limit=40):
+    if not raw_doc:
+        return []
+    try:
+        payload = json.loads(raw_doc)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    leads, seen = [], set()
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get('position') or '').strip()
+        raw_url = str(item.get('url') or '').strip()
+        if not title or not raw_url:
+            continue
+        url = urljoin(base_url, raw_url)
+        if urlsplit(url).scheme not in {'http', 'https'} or url in seen:
+            continue
+        seen.add(url)
+        tags = [str(t).strip() for t in (item.get('tags') or []) if str(t).strip()]
+        desc_text = _strip_html(item.get('description') or '')
+        combined_desc = f"{' '.join(tags)} {desc_text}".strip()
+        lead_id = 'remoteok_' + hashlib.sha256(url.encode()).hexdigest()[:20]
+        record = {
+            'id': lead_id,
+            'lead_id': lead_id,
+            'platform': 'remoteok',
+            'title': title,
+            'url': url,
+            'description': combined_desc[:900],
+            'summary': combined_desc[:400],
+        }
+        if item.get('company'):
+            record['company_or_client'] = str(item['company']).strip()
+        if item.get('location'):
+            record['location_or_budget'] = str(item['location']).strip()
+        leads.append(record)
+        if len(leads) >= limit:
+            break
+    return redact_data(leads)
+
+
+def parse_rss_xml(xml_doc, platform='weworkremotely', base_url='https://weworkremotely.com', limit=40):
+    if not xml_doc or '<item' not in xml_doc:
+        return []
+    try:
+        root = ET.fromstring(xml_doc)
+    except ET.ParseError:
+        return []
+    leads, seen = [], set()
+    for item in root.findall('.//item'):
+        title = (item.findtext('title') or '').strip()
+        raw_link = (item.findtext('link') or '').strip()
+        if not title or not raw_link:
+            continue
+        url = urljoin(base_url, raw_link)
+        if urlsplit(url).scheme not in {'http', 'https'} or url in seen:
+            continue
+        seen.add(url)
+        desc = _strip_html(item.findtext('description') or '')
+        lead_id = platform + '_' + hashlib.sha256(url.encode()).hexdigest()[:20]
+        leads.append({
+            'id': lead_id,
+            'lead_id': lead_id,
+            'platform': platform,
+            'title': title,
+            'url': url,
+            'description': desc[:900],
+            'summary': desc[:400],
+        })
+        if len(leads) >= limit:
+            break
+    return redact_data(leads)
+
+
 def scrape_mostaql(url=None, timeout=5.0, no_network=False):
     url = url or os.environ.get('MOSTAQL_URL', 'https://mostaql.com/projects')
     return parse_mostaql_html(fetch_html(url, timeout, no_network), url)
@@ -121,22 +262,64 @@ def scrape_mostaql(url=None, timeout=5.0, no_network=False):
 
 def scrape_wuzzuf(url=None, timeout=5.0, no_network=False):
     url = url or os.environ.get('WUZZUF_URL', 'https://wuzzuf.net/search/jobs/?q=python%20automation')
-    return parse_wuzzuf_html(fetch_html(url, timeout, no_network), url)
+    page = fetch_page(url, timeout, no_network)
+    if page['status'] == 'blocked':
+        api_url = os.environ.get('WUZZUF_API_URL', 'https://wuzzuf.net/api/job?q=python')
+        api_page = fetch_page(api_url, timeout, no_network, headers={'Accept': 'application/vnd.api+json, application/json, */*'})
+        if api_page['status'] == 'ok':
+            return parse_wuzzuf_json(api_page['html'], 'https://wuzzuf.net')
+    return parse_wuzzuf_html(page['html'], url)
+
+
+def scrape_remoteok(url=None, timeout=8.0, no_network=False):
+    url = url or os.environ.get('REMOTEOK_URL', 'https://remoteok.com/api')
+    return parse_remoteok_json(fetch_html(url, timeout, no_network), 'https://remoteok.com')
+
+
+def scrape_weworkremotely(url=None, timeout=8.0, no_network=False):
+    url = url or os.environ.get('WWR_RSS_URL', 'https://weworkremotely.com/categories/remote-programming-jobs.rss')
+    return parse_rss_xml(fetch_html(url, timeout, no_network), 'weworkremotely', 'https://weworkremotely.com')
 
 
 def scrape_all(no_network=False, mostaql_url=None, wuzzuf_url=None, timeout=5.0):
-    return scrape_mostaql(mostaql_url, timeout, no_network) + scrape_wuzzuf(wuzzuf_url, timeout, no_network)
+    return (
+        scrape_mostaql(mostaql_url, timeout, no_network)
+        + scrape_wuzzuf(wuzzuf_url, timeout, no_network)
+        + scrape_remoteok(timeout=max(timeout, 8.0), no_network=no_network)
+        + scrape_weworkremotely(timeout=max(timeout, 8.0), no_network=no_network)
+    )
 
 
 def collect_opportunities_report(no_network=False, timeout=5.0):
     """Keep partial results while exposing blocked, failed, or empty sources."""
     sources, leads = {}, []
-    for name, url, parse in (
-        ('mostaql', os.environ.get('MOSTAQL_URL', 'https://mostaql.com/projects'), parse_mostaql_html),
-        ('wuzzuf', os.environ.get('WUZZUF_URL', 'https://wuzzuf.net/search/jobs/?q=python%20automation'), parse_wuzzuf_html),
-    ):
-        page = fetch_page(url, timeout=timeout, no_network=no_network)
-        entries = parse(page.pop('html'), url)
+    source_specs = (
+        ('mostaql', os.environ.get('MOSTAQL_URL', 'https://mostaql.com/projects'), parse_mostaql_html, None),
+        ('wuzzuf', os.environ.get('WUZZUF_URL', 'https://wuzzuf.net/search/jobs/?q=python%20automation'), parse_wuzzuf_html, None),
+        ('remoteok', os.environ.get('REMOTEOK_URL', 'https://remoteok.com/api'), parse_remoteok_json, {'Accept': 'application/json'}),
+        ('weworkremotely', os.environ.get('WWR_RSS_URL', 'https://weworkremotely.com/categories/remote-programming-jobs.rss'), parse_rss_xml, {'Accept': 'application/rss+xml, application/xml, text/xml, */*'}),
+    )
+    for name, url, parse, extra_headers in source_specs:
+        page = fetch_page(url, timeout=timeout, no_network=no_network, headers=extra_headers)
+        html_or_body = page.pop('html')
+        entries = parse(html_or_body, url) if name in ('mostaql', 'wuzzuf') else parse(html_or_body)
+
+        # Wuzzuf HTML search is Cloudflare-protected (403); fall back to JSON:API when available.
+        if name == 'wuzzuf' and page['status'] == 'blocked':
+            api_url = os.environ.get('WUZZUF_API_URL', 'https://wuzzuf.net/api/job?q=python')
+            api_page = fetch_page(
+                api_url,
+                timeout=timeout,
+                no_network=no_network,
+                headers={'Accept': 'application/vnd.api+json, application/json, */*'},
+            )
+            api_body = api_page.pop('html')
+            if api_page['status'] == 'ok':
+                api_entries = parse_wuzzuf_json(api_body, 'https://wuzzuf.net')
+                if api_entries:
+                    page = {**api_page, 'fallback': 'wuzzuf_api'}
+                    entries = api_entries
+
         page['listing_count'] = len(entries)
         if page['status'] == 'ok' and not entries:
             page['status'] = 'empty_or_changed'
