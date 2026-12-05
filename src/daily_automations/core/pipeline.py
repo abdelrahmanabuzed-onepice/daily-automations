@@ -53,6 +53,10 @@ def write_reports(name, payload, config, args):
     render_mobile_hub(r1, r2, config.hub_html_path, config.gmail_user)
     brief = '# ' + ('Opportunity Radar' if name == 'r1' else 'Technical Mastery') + '\n\n```json\n' + text + '\n```\n'
     (config.output_dir / (name + '_brief.md')).write_text(brief, encoding='utf-8')
+    if name == 'r1':
+        from daily_automations.r1_radar.matcher import export_top_tech_markdown
+
+        export_top_tech_markdown(payload.get('leads', []), config.output_dir / 'r1_top_tech.md')
     delivery = {'status': 'not_requested', 'sent': False}
     if args.send_email:
         delivery = send_gmail_digest(config, '[Daily] ' + name.upper(), config.hub_html_path.read_text(encoding='utf-8'), text,
