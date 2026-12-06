@@ -122,3 +122,112 @@ def test_wuzzuf_empty_challenge_html_also_falls_back_to_json_api(monkeypatch):
     report = scrapers.collect_opportunities_report()
     assert report["sources"]["wuzzuf"]["status"] == "ok"
     assert report["sources"]["wuzzuf"]["fallback"] == "wuzzuf_api"
+
+
+def test_rss_xxe_ssrf_forward_slash_redaction_and_anti_forensics_posture():
+    from daily_automations.core.ip_redactor import redact_public_ips
+    from daily_automations.r2_mastery.host_posture import evaluate_host_posture_score
+
+    xxe_rss = """<?xml version="1.0"?>
+    <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+    <rss><channel><item><title>&xxe;</title><link>https://weworkremotely.com/jobs/1</link></item></channel></rss>"""
+    assert scrapers.parse_rss_xml(xxe_rss) == []
+
+    for bad_url in (
+        "https://example.com\r\nX-Inject: 1",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/",
+    ):
+        blocked = scrapers.fetch_page(bad_url)
+        assert blocked["status"] == "error"
+        assert blocked["error"] in ("invalid_control_chars", "ssrf_blocked")
+
+    scrubbed = redact_public_ips(
+        "Token tokSecret99 x-api-key=secret42 C:/Users/abdelrahman/leads.json C:/Users/Public/ok.json"
+    )
+    assert redact_public_ips(scrubbed) == scrubbed
+    assert "tokSecret99" not in scrubbed
+    assert "secret42" not in scrubbed
+    assert "abdelrahman" not in scrubbed
+    assert "C:/Users/[REDACTED-USER]/leads.json" in scrubbed
+    assert "C:/Users/Public/ok.json" in scrubbed
+
+    scored = evaluate_host_posture_score(
+        {"free_pct": 40.0},
+        {
+            "defender": {"enabled": True, "realtime": True},
+            "firewall_all_active": True,
+            "uac_enabled": True,
+            "smbv1_disabled": True,
+            "anti_forensics_events": [{"Id": 1102}],
+        },
+    )
+    assert scored["score"] == 80
+    assert any("anti-forensics" in w.lower() for w in scored["warnings"])
+
+
+def test_parse_nafezly_and_kafiil_html_filters_closed_and_redacts_ips(monkeypatch):
+    nafezly_html = """
+    <div class="projects-wrapper">
+      <div class="col-12 p-0 row d-flex">
+        <div><a href="https://nafezly.com/project/create-guest">إنشاء مشروع</a></div>
+        <div><a href="https://nafezly.com/project/60001-python-api">مطلوب مبرمج Python و FastAPI لربط API</a></div>
+        <div><h3 class="naskh">مطلوب بناء خدمة API وفحص سيرفر 45.33.32.156 الميزانية: من 25 إلى 50 دولار</h3></div>
+      </div>
+      <div class="col-12 p-0 row d-flex">
+        <div><a href="https://nafezly.com/project/60002-logo">تصميم شعار وهوية</a></div>
+        <div><h3 class="naskh">مصمم شعارات محترف الميزانية: من 10 إلى 20 دولار</h3></div>
+      </div>
+    </div>
+    """
+    naf_leads = scrapers.parse_nafezly_html(nafezly_html)
+    assert len(naf_leads) == 2
+    assert naf_leads[0]["platform"] == "nafezly"
+    assert naf_leads[0]["title"] == "مطلوب مبرمج Python و FastAPI لربط API"
+    assert "[REDACTED-IP]" in naf_leads[0]["description"]
+    assert "45.33.32.156" not in naf_leads[0]["description"]
+    assert "من 25 إلى 50 دولار" in naf_leads[0]["location_or_budget"]
+
+    kafiil_html = """
+    <div id="projects">
+      <div class="project-box active">
+        <div class="project-head">
+          <div class="info">
+            <a href="https://kafiil.com/project/26714-cybersecurity" class="name bold-text">
+              <span class="tag">مفتوح</span> مطلوب مهندس Cybersecurity لفحص 93.184.216.34
+            </a>
+          </div>
+          <div class="left"><p class="price"> $100 - $250 </p></div>
+        </div>
+        <p class="info-content">مراجعة أمان تطبيق ويب وفحص TLS وCSP على 93.184.216.34</p>
+      </div>
+      <div class="project-box">
+        <div class="project-head">
+          <div class="info">
+            <a href="https://kafiil.com/project/26665-done" class="name bold-text">
+              <span class="tag">مكتمل</span> مشروع منتهي React
+            </a>
+          </div>
+        </div>
+        <p class="info-content">مشروع تم تسليمه</p>
+      </div>
+    </div>
+    """
+    kaf_leads = scrapers.parse_kafiil_html(kafiil_html)
+    assert len(kaf_leads) == 1
+    assert kaf_leads[0]["platform"] == "kafiil"
+    assert kaf_leads[0]["title"] == "مطلوب مهندس Cybersecurity لفحص [REDACTED-IP]"
+    assert kaf_leads[0]["location_or_budget"] == "$100 - $250"
+    assert "93.184.216.34" not in kaf_leads[0]["description"]
+
+    def fake_fetch(url, **kwargs):
+        if "nafezly.com" in url:
+            return {"status": "ok", "http_status": 200, "html": nafezly_html}
+        if "kafiil.com" in url:
+            return {"status": "ok", "http_status": 200, "html": kafiil_html}
+        return {"status": "ok", "http_status": 200, "html": ""}
+
+    monkeypatch.setattr(scrapers, "fetch_page", fake_fetch)
+    rep = scrapers.collect_opportunities_report()
+    assert rep["sources"]["nafezly"]["listing_count"] == 2
+    assert rep["sources"]["kafiil"]["listing_count"] == 1

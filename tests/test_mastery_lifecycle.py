@@ -77,3 +77,90 @@ def test_corrupt_or_wrong_shape_snapshot_is_ignored(tmp_path):
     for content in ('{broken', '[]', 'null'):
         snapshot.write_text(content, encoding='utf-8')
         assert read_snapshot(snapshot) is None
+
+
+def test_fetch_nvd_cve_brief_prioritizes_kev_and_cvss():
+    import json
+    from daily_automations.r2_mastery.kata_engine import DRILLS, fetch_nvd_cve_brief
+
+    assert any(d[0] == 'ip-redaction-audit' for d in DRILLS)
+    sample_nvd = json.dumps({
+        'vulnerabilities': [
+            {
+                'cve': {
+                    'id': 'CVE-2026-0001',
+                    'descriptions': [{'lang': 'en', 'value': 'Low severity issue on 8.8.8.8'}],
+                    'metrics': {'cvssMetricV31': [{'cvssData': {'baseScore': 4.3, 'baseSeverity': 'MEDIUM'}}]},
+                }
+            },
+            {
+                'cve': {
+                    'id': 'CVE-2026-9999',
+                    'cisaExploitAdd': '2026-01-15',
+                    'descriptions': [{'lang': 'en', 'value': 'Critical KEV RCE from 93.184.216.34'}],
+                    'metrics': {'cvssMetricV40': [{'cvssData': {'baseScore': 9.8, 'baseSeverity': 'CRITICAL'}}]},
+                }
+            },
+        ]
+    })
+    with patch('daily_automations.r2_mastery.kata_engine.fetch_html', return_value=sample_nvd):
+        brief = fetch_nvd_cve_brief(no_network=False)
+    assert brief['id'] == 'CVE-2026-9999'
+    assert brief['kev'] is True
+    assert brief['cvss_score'] == 9.8
+    assert brief['severity'] == 'CRITICAL'
+    assert '93.184.216.34' not in brief['summary']
+    assert '[REDACTED-IP]' in brief['summary']
+
+
+def test_host_posture_evaluates_firewall_uac_smbv1_and_redacts_ips(tmp_path):
+    import json
+    import subprocess
+    from daily_automations.r2_mastery.host_posture import collect_host_posture, evaluate_host_posture_score
+
+    strong = evaluate_host_posture_score(
+        {"free_pct": 42.0},
+        {
+            "defender": {"enabled": True, "realtime": True},
+            "firewall_all_active": True,
+            "uac_enabled": True,
+            "smbv1_disabled": True,
+            "events": [],
+        },
+    )
+    assert strong["score"] == 100
+    assert strong["grade"] == "A"
+    assert strong["warnings"] == []
+
+    weak = evaluate_host_posture_score(
+        {"free_pct": 3.0},
+        {
+            "defender": {"enabled": "Unknown", "realtime": False},
+            "firewall_all_active": False,
+            "uac_enabled": False,
+            "smbv1_disabled": False,
+            "events": [1, 2, 3, 4, 5],
+        },
+    )
+    assert weak["score"] < 40
+    assert weak["grade"] == "F"
+    assert len(weak["warnings"]) >= 5
+
+    fake_json = json.dumps({
+        "defender": {"enabled": True, "realtime": True},
+        "firewall_all_active": True,
+        "uac_enabled": True,
+        "smbv1_disabled": True,
+        "events": [{"Id": 7000, "ProviderName": "Upstream 93.184.216.34 vs local 192.168.1.10"}],
+    })
+    with patch("daily_automations.r2_mastery.host_posture.subprocess.run") as mock_run:
+        mock_run.return_value = subprocess.CompletedProcess(["powershell"], 0, stdout=fake_json, stderr="")
+        res = collect_host_posture(workspace_root=tmp_path)
+
+    serialized = json.dumps(res)
+    assert "93.184.216.34" not in serialized
+    assert "[REDACTED-IP]" in serialized
+    assert "192.168.1.10" in serialized
+    assert res["posture_summary"]["score"] <= 100
+
+

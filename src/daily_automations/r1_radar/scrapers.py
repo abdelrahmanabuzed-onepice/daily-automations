@@ -1,6 +1,7 @@
 """Bounded public listing readers. Network failures produce empty results."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -11,6 +12,29 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 from daily_automations.core.ip_redactor import redact_data
+
+_XML_FORBIDDEN_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_CLOUD_META_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "instance-data"})
+
+
+def _is_ssrf_blocked_url(url: str) -> str | None:
+    if any(ch in (url or "") for ch in ("\r", "\n", "\x00")) or "%0d" in (url or "").lower() or "%0a" in (url or "").lower():
+        return "invalid_control_chars"
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+        return "unsupported_scheme"
+    host = (parts.hostname or "").strip().rstrip(".").lower()
+    if host in _CLOUD_META_HOSTS:
+        return "ssrf_blocked"
+    try:
+        addr = ipaddress.ip_address(host.split("%", 1)[0])
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if addr.is_link_local or str(addr) == "100.100.100.200":
+            return "ssrf_blocked"
+    except ValueError:
+        pass
+    return None
 
 _DEFAULT_HEADERS = {
     'User-Agent': (
@@ -33,8 +57,9 @@ def _strip_html(text):
 def fetch_page(url, timeout=5.0, no_network=False, headers=None):
     if no_network:
         return {'status': 'offline', 'html': ''}
-    if urlsplit(url).scheme not in {'http', 'https'}:
-        return {'status': 'error', 'html': '', 'error': 'unsupported_scheme'}
+    block_reason = _is_ssrf_blocked_url(url)
+    if block_reason:
+        return {'status': 'error', 'html': '', 'error': block_reason}
     req_headers = dict(_DEFAULT_HEADERS)
     if headers:
         req_headers.update(headers)
@@ -224,7 +249,7 @@ def parse_remoteok_json(raw_doc, base_url='https://remoteok.com', limit=40):
 
 
 def parse_rss_xml(xml_doc, platform='weworkremotely', base_url='https://weworkremotely.com', limit=40):
-    if not xml_doc or '<item' not in xml_doc:
+    if not xml_doc or '<item' not in xml_doc or _XML_FORBIDDEN_RE.search(xml_doc):
         return []
     try:
         root = ET.fromstring(xml_doc)
@@ -256,9 +281,127 @@ def parse_rss_xml(xml_doc, platform='weworkremotely', base_url='https://weworkre
     return redact_data(leads)
 
 
+def parse_nafezly_html(html_doc, base_url='https://nafezly.com'):
+    """Parse Nafezly public projects HTML into redacted lead dictionaries."""
+    if not html_doc:
+        return []
+    tree = _Tree()
+    tree.feed(html_doc)
+    leads, seen = [], set()
+    for node in tree.root.walk():
+        if node.tag != 'div':
+            continue
+        links = [
+            n for n in node.walk()
+            if n.tag == 'a' and '/project/' in n.attrs.get('href', '') and 'create' not in n.attrs.get('href', '').lower()
+        ]
+        if not links:
+            continue
+        unique_urls = {urljoin(base_url, n.attrs['href']) for n in links}
+        if len(unique_urls) != 1:
+            continue
+        link = next((n for n in links if n.text().strip()), links[0])
+        title = link.text().strip()
+        if not title:
+            continue
+        url = urljoin(base_url, link.attrs['href'])
+        if urlsplit(url).scheme not in {'http', 'https'} or url in seen:
+            continue
+        # Only match immediate card rows containing an h3 summary or compact block
+        h3 = next((n for n in node.walk() if n.tag == 'h3'), None)
+        if h3 is None:
+            continue
+        desc = _WS_RE.sub(' ', h3.text()).strip()
+        if len(desc) < 10:
+            continue
+        seen.add(url)
+        budget = ''
+        m_budget = re.search(r'(الميزانية\s*:\s*[^\n]+)', desc)
+        if m_budget:
+            budget = m_budget.group(1).strip()[:80]
+        lead_id = 'nafezly_' + hashlib.sha256(url.encode()).hexdigest()[:20]
+        record = {
+            'id': lead_id,
+            'lead_id': lead_id,
+            'platform': 'nafezly',
+            'title': title,
+            'url': url,
+            'description': desc[:900],
+            'summary': desc[:400],
+        }
+        if budget:
+            record['location_or_budget'] = budget
+        leads.append(record)
+    return redact_data(leads)
+
+
+def parse_kafiil_html(html_doc, base_url='https://kafiil.com'):
+    """Parse Kafiil programming projects HTML, skipping closed/in-progress cards."""
+    if not html_doc:
+        return []
+    tree = _Tree()
+    tree.feed(html_doc)
+    leads, seen = [], set()
+    _closed_statuses = {'قيد التنفيذ', 'مكتمل', 'مغلق', 'ملغي', 'closed', 'completed'}
+    for node in tree.root.walk():
+        classes = node.attrs.get('class', '').split()
+        if 'project-box' not in classes:
+            continue
+        link = next(
+            (
+                n for n in node.walk()
+                if n.tag == 'a' and '/project/' in n.attrs.get('href', '') and 'create' not in n.attrs.get('href', '').lower()
+            ),
+            None,
+        )
+        if link is None:
+            continue
+        tag_span = next((n for n in link.walk() if n.tag == 'span' and 'tag' in n.attrs.get('class', '').split()), None)
+        status_label = tag_span.text().strip() if tag_span else ''
+        if status_label and any(closed in status_label.lower() for closed in _closed_statuses):
+            continue
+        raw_title = link.text().strip()
+        if status_label and raw_title.startswith(status_label):
+            raw_title = raw_title[len(status_label):].strip()
+        if not raw_title:
+            continue
+        url = urljoin(base_url, link.attrs['href'])
+        if urlsplit(url).scheme not in {'http', 'https'} or url in seen:
+            continue
+        seen.add(url)
+        price_node = next((n for n in node.walk() if n.tag == 'p' and 'price' in n.attrs.get('class', '').split()), None)
+        info_node = next((n for n in node.walk() if n.tag == 'p' and 'info-content' in n.attrs.get('class', '').split()), None)
+        desc = _WS_RE.sub(' ', info_node.text()).strip() if info_node else raw_title
+        budget = _WS_RE.sub(' ', price_node.text()).strip() if price_node else ''
+        lead_id = 'kafiil_' + hashlib.sha256(url.encode()).hexdigest()[:20]
+        record = {
+            'id': lead_id,
+            'lead_id': lead_id,
+            'platform': 'kafiil',
+            'title': raw_title,
+            'url': url,
+            'description': desc[:900],
+            'summary': desc[:400],
+        }
+        if budget:
+            record['location_or_budget'] = budget
+        leads.append(record)
+    return redact_data(leads)
+
+
 def scrape_mostaql(url=None, timeout=5.0, no_network=False):
     url = url or os.environ.get('MOSTAQL_URL', 'https://mostaql.com/projects')
     return parse_mostaql_html(fetch_html(url, timeout, no_network), url)
+
+
+def scrape_nafezly(url=None, timeout=6.0, no_network=False):
+    url = url or os.environ.get('NAFEZLY_URL', 'https://nafezly.com/projects')
+    return parse_nafezly_html(fetch_html(url, timeout, no_network), 'https://nafezly.com')
+
+
+def scrape_kafiil(url=None, timeout=6.0, no_network=False):
+    url = url or os.environ.get('KAFIIL_URL', 'https://kafiil.com/projects/programming-web-and-application-development-2')
+    return parse_kafiil_html(fetch_html(url, timeout, no_network), 'https://kafiil.com')
 
 
 def scrape_wuzzuf(url=None, timeout=5.0, no_network=False):
@@ -285,7 +428,9 @@ def scrape_weworkremotely(url=None, timeout=8.0, no_network=False):
 
 def scrape_all(no_network=False, mostaql_url=None, wuzzuf_url=None, timeout=5.0):
     return (
-        scrape_mostaql(mostaql_url, timeout, no_network)
+        scrape_nafezly(timeout=max(timeout, 6.0), no_network=no_network)
+        + scrape_kafiil(timeout=max(timeout, 6.0), no_network=no_network)
+        + scrape_mostaql(mostaql_url, timeout, no_network)
         + scrape_wuzzuf(wuzzuf_url, timeout, no_network)
         + scrape_remoteok(timeout=max(timeout, 8.0), no_network=no_network)
         + scrape_weworkremotely(timeout=max(timeout, 8.0), no_network=no_network)
@@ -296,6 +441,8 @@ def collect_opportunities_report(no_network=False, timeout=5.0):
     """Keep partial results while exposing blocked, failed, or empty sources."""
     sources, leads = {}, []
     source_specs = (
+        ('nafezly', os.environ.get('NAFEZLY_URL', 'https://nafezly.com/projects'), parse_nafezly_html, None),
+        ('kafiil', os.environ.get('KAFIIL_URL', 'https://kafiil.com/projects/programming-web-and-application-development-2'), parse_kafiil_html, None),
         ('mostaql', os.environ.get('MOSTAQL_URL', 'https://mostaql.com/projects'), parse_mostaql_html, None),
         ('wuzzuf', os.environ.get('WUZZUF_URL', 'https://wuzzuf.net/search/jobs/?q=python%20automation'), parse_wuzzuf_html, None),
         ('remoteok', os.environ.get('REMOTEOK_URL', 'https://remoteok.com/api'), parse_remoteok_json, {'Accept': 'application/json'}),
@@ -306,7 +453,7 @@ def collect_opportunities_report(no_network=False, timeout=5.0):
         name, url, parse, extra_headers = spec
         page = fetch_page(url, timeout=timeout, no_network=no_network, headers=extra_headers)
         html_or_body = page.pop('html')
-        entries = parse(html_or_body, url) if name in ('mostaql', 'wuzzuf') else parse(html_or_body)
+        entries = parse(html_or_body, url) if name in ('nafezly', 'kafiil', 'mostaql', 'wuzzuf') else parse(html_or_body)
 
         # Wuzzuf HTML search is Cloudflare-protected (403 or empty challenge HTML); fall back to JSON:API.
         if name == 'wuzzuf' and (page['status'] == 'blocked' or (page['status'] == 'ok' and not entries)):

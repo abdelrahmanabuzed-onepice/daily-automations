@@ -1,6 +1,6 @@
 param(
     [string]$PackageRoot = (Split-Path -Parent $PSScriptRoot),
-    [string]$PythonExe = "C:\Program Files\Python39\python.exe",
+    [string]$PythonExe = "C:\Program Files\Python311\python.exe",
     [switch]$DryRun
 )
 

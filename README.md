@@ -1,5 +1,9 @@
 # Daily Personal Production Automations (`daily_automations`)
 
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/)
+[![Tests: 203 passed](https://img.shields.io/badge/Tests-203_passed-34d399)](tests/test_core.py)
+[![Portfolio Hub](https://img.shields.io/badge/Portfolio-daily--automations-0ea5e9)](https://abdelrahmanabuzed-onepice.github.io/#daily-automations)
+
 A Python 3.9+ stdlib-first suite providing two complementary daily automations (R1 & R2) designed for daily laptop and mobile use without disturbing the existing **17:00** Antigravity Career & Project Progress review.
 
 ---
@@ -8,7 +12,7 @@ A Python 3.9+ stdlib-first suite providing two complementary daily automations (
 
 | Time | Automation | Purpose | Delivery Channel |
 |------|------------|---------|------------------|
-| **09:00** | **R1 — Opportunity Radar** (`DailyAuto_R1_OpportunityRadar`) | Scrapes Mostaql & Wuzzuf, matches against 16 workspace repos, drafts bilingual AR/EN pitches | Gmail Digest + `daily_hub.html` |
+| **09:00** | **R1 — Opportunity Radar** (`DailyAuto_R1_OpportunityRadar`) | Scrapes Nafezly, Kafiil, Mostaql, Wuzzuf, RemoteOK & WeWorkRemotely, matches against workspace repos, drafts bilingual AR/EN pitches | Gmail Digest + `daily_hub.html` |
 | **17:00** | **Existing Career & Project Review** (`daily-career-project-progress`) | **Untouched** Antigravity sidecar (`scan_projects.py`, `career_roadmap.md`, `daily_progress_log.md`) | Antigravity Sidecar (`Africa/Cairo`) |
 | **20:30** | **R2 — Technical Mastery & Repo Pulse** (`DailyAuto_R2_SkillAndRepoPulse`) | Checks all 16 Git repos, runs `pytest` / E2E Tier 1, captures host posture, serves 15-min daily kata + CVE brief | Gmail Digest + `daily_hub.html` |
 
@@ -162,3 +166,11 @@ schtasks /Query /TN DailyAuto_R2_SkillAndRepoPulse /FO LIST /V
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\uninstall_schedules.ps1
 ```
+
+---
+
+## Author & Bilingual Summary (نبذة عربية)
+
+Maintained by **Abdelrahman Abouzed** — [GitHub `@abdelrahmanabuzed-onepice`](https://github.com/abdelrahmanabuzed-onepice) • [daily-automations Portfolio Overview](https://abdelrahmanabuzed-onepice.github.io/#daily-automations) • [100 Python Automation Arsenal](https://github.com/abdelrahmanabuzed-onepice/100-python-automation-arsenal).
+
+**بالعربية:** حزمة أتمتة يومية بلغة بايثون تشمل رادار الفرص البرمجية (مستقل ووظف)، تدريب البرمجة والأمن اليومي، وفحص أمان النظام مع تنقية تلقائية للتوكنات والعناوين العامة (`[REDACTED-IP]`).

@@ -883,7 +883,7 @@ def test_scheduler_command_builders_and_dry_run(tmp_path: Path) -> None:
         ("DailyAuto_R1_OpportunityRadar", "09:00"),
         ("DailyAuto_R2_SkillAndRepoPulse", "20:30"),
     ]
-    py_exe = r"C:\Program Files\Python39\python.exe"
+    py_exe = r"C:\Program Files\Python311\python.exe"
     cmd = build_create_command(specs[0], python_exe=py_exe, package_root=tmp_path)
     assert cmd[:4] == ["schtasks", "/Create", "/SC", "DAILY"]
     assert "09:00" in cmd
@@ -981,3 +981,72 @@ def test_verify_1700_sidecar_intact_cases(tmp_path: Path) -> None:
     missing = verify_1700_sidecar_intact(sidecar_path=tmp_path / "none.json", workspace_root=ws)
     assert missing["intact"] is False
     assert missing["checks"]["sidecar_exists"] is False
+
+
+def test_ip_redactor_modern_tokens_and_host_posture_recommendations() -> None:
+    """Verify modern standalone token prefix scrubbing and actionable posture recommendations."""
+    from daily_automations.r2_mastery.host_posture import evaluate_host_posture_score
+
+    raw = (
+        f"groq=gsk_{'a'*20} pplx-{'b'*20} sk-ant-{'c'*20} "
+        f"nvapi-{'d'*20} csk-{'e'*20} AQ.{'f'*22} SG.{'g'*20} "
+        f"host=8.8.8.8 local=127.0.0.1"
+    )
+    scrubbed = redact_public_ips(raw)
+    for prefix in ("gsk_", "pplx-", "sk-ant-", "nvapi-", "csk-", "AQ.", "SG.", "8.8.8.8"):
+        assert prefix not in scrubbed
+    assert CREDENTIAL_TOKEN in scrubbed
+    assert REDACTION_TOKEN in scrubbed
+    assert "127.0.0.1" in scrubbed
+
+    posture = evaluate_host_posture_score(
+        {"free_pct": 4.2},
+        {
+            "defender": {"enabled": True, "realtime": False},
+            "firewall_all_active": False,
+            "uac_enabled": False,
+            "smbv1_disabled": False,
+            "events": [1, 2, 3, 4, 5],
+        },
+    )
+    assert posture["grade"] == "F"
+    assert len(posture["warnings"]) == 6
+    assert len(posture["recommendations"]) == 6
+
+
+def test_ip_redactor_win_user_paths_and_hub_security_headers(tmp_path: Path) -> None:
+    sample = (
+        r"github_pat_1234567890abcdef1234 xoxb-1234567890-abcdef "
+        r"C:\Users\abdelrahman\Desktop\secret.txt "
+        r"C:\Users\Public\tools.txt C:\Users\Default\AppData"
+    )
+    cleaned = redact_public_ips(sample)
+    assert "github_pat_1234567890abcdef1234" not in cleaned
+    assert "xoxb-1234567890-abcdef" not in cleaned
+    assert cleaned.count(CREDENTIAL_TOKEN) >= 2
+    assert r"C:\Users\[REDACTED-USER]\Desktop\secret.txt" in cleaned
+    assert r"C:\Users\Public\tools.txt" in cleaned
+    assert r"C:\Users\Default\AppData" in cleaned
+    assert redact_public_ips(cleaned) == cleaned
+
+    import urllib.request
+
+    out_dir = tmp_path / "hub_out"
+    render_mobile_hub(None, None, out_dir / "daily_hub.html")
+    srv = create_hub_server(out_dir, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/daily_hub.html", timeout=5.0) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            assert headers.get("x-content-type-options") == "nosniff"
+            assert headers.get("x-frame-options") == "DENY"
+            assert headers.get("referrer-policy") == "no-referrer"
+            assert headers.get("cross-origin-opener-policy") == "same-origin"
+            assert "frame-ancestors 'none'" in headers.get("content-security-policy", "")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2.0)
+

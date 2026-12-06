@@ -1,32 +1,147 @@
-"""Read-only disk, Defender and recent system error snapshot."""
+"""Read-only disk, Defender, Firewall, UAC, SMBv1 and recent system error posture auditor."""
 import json
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any, Dict, List
 
 from daily_automations.core.ip_redactor import redact_data, redact_public_ips
 
 
-def collect_host_posture(workspace_root=None):
+def evaluate_host_posture_score(disk_info: Dict[str, Any], security_info: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministically score host defense & disk health with actionable remediations."""
+    score = 100
+    warnings: List[str] = []
+    recommendations: List[str] = []
+
+    free_pct = disk_info.get("free_pct")
+    if isinstance(free_pct, (int, float)) and not isinstance(free_pct, bool):
+        if free_pct < 5.0:
+            score -= 25
+            warnings.append(f"Critically low free disk space ({free_pct}%)")
+            recommendations.append("Reclaim temporary/archive disk space immediately (free < 5%).")
+        elif free_pct < 10.0:
+            score -= 10
+            warnings.append(f"Low free disk space ({free_pct}%)")
+            recommendations.append("Clean build caches or archive old artifacts to maintain >10% free disk.")
+
+    if security_info.get("status") == "unavailable":
+        score -= 20
+        warnings.append("Live Windows security telemetry unavailable")
+        recommendations.append("Run posture check interactively on Windows with PowerShell telemetry accessible.")
+    else:
+        defender = security_info.get("defender") or {}
+        if isinstance(defender, dict):
+            if defender.get("enabled") is not True:
+                score -= 25
+                warnings.append("Windows Defender antivirus disabled or unknown")
+                recommendations.append("Verify Windows Security antivirus service is enabled.")
+            if defender.get("realtime") is not True:
+                score -= 25
+                warnings.append("Defender Real-Time Protection disabled or unknown")
+                recommendations.append("Enable Windows Defender Real-Time Protection in Windows Security.")
+
+        if "firewall_all_active" in security_info and security_info.get("firewall_all_active") is not True:
+            score -= 15
+            warnings.append("One or more Windows Firewall profiles are disabled")
+            recommendations.append("Enable all Windows Defender Firewall profiles (Domain, Private, Public).")
+
+        if "uac_enabled" in security_info and security_info.get("uac_enabled") is not True:
+            score -= 10
+            warnings.append("User Account Control (UAC) is disabled")
+            recommendations.append("Enable UAC prompt protection (EnableLUA=1).")
+
+        if "smbv1_disabled" in security_info and security_info.get("smbv1_disabled") is not True:
+            score -= 10
+            warnings.append("Legacy SMBv1 protocol may still be enabled")
+            recommendations.append("Disable legacy SMBv1 protocol support to harden LAN attack surface.")
+
+        events = security_info.get("events") or []
+        if isinstance(events, list) and len(events) >= 5:
+            score -= 5
+            warnings.append(f"High count of recent System error events ({len(events)})")
+            recommendations.append("Inspect Windows System Event Log for recurring Level=2 driver/service errors.")
+
+        tamper_events = security_info.get("anti_forensics_events") or []
+        if isinstance(tamper_events, list) and tamper_events:
+            score -= 20
+            warnings.append(f"Critical anti-forensics log tampering events detected ({len(tamper_events)})")
+            recommendations.append("Investigate Windows Event ID 104/1102 log-clearing signals immediately.")
+
+    score = max(0, min(100, score))
+    if score >= 90:
+        grade = "A"
+    elif score >= 75:
+        grade = "B"
+    elif score >= 60:
+        grade = "C"
+    elif score >= 40:
+        grade = "D"
+    else:
+        grade = "F"
+
+    return {
+        "score": score,
+        "grade": grade,
+        "warnings": warnings,
+        "recommendations": recommendations,
+    }
+
+
+def collect_host_posture(workspace_root=None) -> Dict[str, Any]:
+    """Collect read-only disk usage, Defender, Firewall, UAC, SMBv1, and redacted error events."""
     root = Path(workspace_root or Path.cwd())
-    result = {'disk': {}, 'security': {'status': 'unavailable'}}
+    result: Dict[str, Any] = {"disk": {}, "security": {"status": "unavailable"}}
     try:
         disk = shutil.disk_usage(root)
-        result['disk'] = {'total_bytes': disk.total, 'free_bytes': disk.free, 'used_bytes': disk.used}
+        used_pct = round((disk.used / disk.total) * 100.0, 1) if disk.total > 0 else 0.0
+        free_pct = round((disk.free / disk.total) * 100.0, 1) if disk.total > 0 else 0.0
+        result["disk"] = {
+            "total_bytes": disk.total,
+            "free_bytes": disk.free,
+            "used_bytes": disk.used,
+            "free_pct": free_pct,
+            "used_pct": used_pct,
+        }
     except OSError:
-        result['disk'] = {'status': 'unavailable'}
-    if os.name == 'nt':
-        script = "$ErrorActionPreference='Stop'; $d=Get-MpComputerStatus; $e=@(Get-WinEvent -FilterHashtable @{LogName='System';Level=2;StartTime=(Get-Date).AddDays(-1)} -MaxEvents 10 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); @{defender=@{enabled=$d.AntivirusEnabled;realtime=$d.RealTimeProtectionEnabled};events=$e}|ConvertTo-Json -Depth 5 -Compress"
+        result["disk"] = {"status": "unavailable"}
+
+    if os.name == "nt":
+        script = (
+            "$ErrorActionPreference='Stop'; "
+            "$d=Get-MpComputerStatus; "
+            "$fw=@(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Enabled); "
+            "$fwOk=($fw.Count -gt 0 -and ($fw -notcontains $false)); "
+            "$uac=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -Name EnableLUA -ErrorAction SilentlyContinue).EnableLUA -eq 1; "
+            "$smb=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters' -Name SMB1 -ErrorAction SilentlyContinue).SMB1; "
+            "$smbSafe=($null -eq $smb -or $smb -eq 0); "
+            "$e=@(Get-WinEvent -FilterHashtable @{LogName='System';Level=2;StartTime=(Get-Date).AddDays(-1)} -MaxEvents 10 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
+            "$af=@(Get-WinEvent -FilterHashtable @{LogName='System';Id=104;StartTime=(Get-Date).AddDays(-7)} -MaxEvents 5 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
+            "@{defender=@{enabled=[bool]$d.AntivirusEnabled;realtime=[bool]$d.RealTimeProtectionEnabled};"
+            "firewall_all_active=[bool]$fwOk;uac_enabled=[bool]$uac;smbv1_disabled=[bool]$smbSafe;events=$e;anti_forensics_events=$af}"
+            "|ConvertTo-Json -Depth 5 -Compress"
+        )
         try:
-            p = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=8)
-            clean = redact_public_ips(re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1f]', '', p.stdout or ''))
+            p = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+            )
+            clean = redact_public_ips(
+                re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1f]", "", p.stdout or "")
+            )
             if p.returncode == 0:
                 try:
-                    result['security'] = json.loads(clean)
+                    result["security"] = json.loads(clean)
                 except ValueError:
-                    result['security'] = {'status': 'unavailable', 'detail': clean[:2000]}
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+                    result["security"] = {"status": "unavailable", "detail": clean[:2000]}
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            result["security"] = {"status": "unavailable", "detail": type(exc).__name__}
+
+    result["posture_summary"] = evaluate_host_posture_score(result["disk"], result["security"])
     return redact_data(result)

@@ -491,6 +491,8 @@ def render_mobile_hub(
       color: var(--text);
       line-height: 1.55;
       padding: 16px;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }}
     .container {{
       max-width: 1200px;
@@ -504,19 +506,23 @@ def render_mobile_hub(
       gap: 12px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 14px;
       padding: 16px 20px;
       margin-bottom: 18px;
+      box-shadow: 0 6px 20px rgba(2, 6, 23, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
     }}
     .topbar h1 {{
       margin: 0;
       font-size: 1.35rem;
       color: var(--blue);
+      text-wrap: balance;
     }}
     .topbar .subtitle {{
       margin: 4px 0 0;
       font-size: 0.88rem;
       color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      text-wrap: pretty;
     }}
     .grid {{
       display: grid;
@@ -532,14 +538,16 @@ def render_mobile_hub(
     .card {{
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 14px;
       padding: 18px;
+      box-shadow: 0 6px 20px rgba(2, 6, 23, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
     }}
     .card h2 {{
       margin: 0 0 14px;
       font-size: 1.15rem;
       border-bottom: 1px solid var(--border);
       padding-bottom: 10px;
+      text-wrap: balance;
     }}
     .subcard {{
       background: var(--subcard);
@@ -562,6 +570,7 @@ def render_mobile_hub(
       font-size: 0.75rem;
       font-weight: 600;
       border: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
     }}
     .badge-blue {{ color: var(--blue); }}
     .badge-green {{ color: var(--green); }}
@@ -570,23 +579,23 @@ def render_mobile_hub(
     .item-title {{
       margin: 6px 0;
       font-size: 1.05rem;
+      text-wrap: balance;
     }}
     .item-title a {{
       color: var(--text);
       text-decoration: none;
     }}
-    .item-title a:hover {{
-      color: var(--blue);
-      text-decoration: underline;
-    }}
     .meta {{
       color: var(--muted);
       font-size: 0.85rem;
       margin: 4px 0 8px;
+      font-variant-numeric: tabular-nums;
+      text-wrap: pretty;
     }}
     .summary {{
       font-size: 0.93rem;
       margin: 6px 0 10px;
+      text-wrap: pretty;
     }}
     .matched {{
       font-size: 0.85rem;
@@ -632,8 +641,23 @@ def render_mobile_hub(
       font-weight: 600;
       cursor: pointer;
       text-decoration: none;
+      transition-property: border-color, color, background-color, transform;
+      transition-duration: 140ms;
+      transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
     }}
-    .btn:hover {{ border-color: var(--blue); }}
+    .btn:active {{ transform: scale(0.96); }}
+    .btn:focus-visible, .item-title a:focus-visible {{
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }}
+    @media (hover: hover) and (pointer: fine) {{
+      .item-title a:hover {{ color: var(--blue); text-decoration: underline; }}
+      .btn:hover {{ border-color: var(--blue); }}
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+      .btn {{ transition: none; }}
+      .btn:active {{ transform: none; }}
+    }}
     .btn-success {{ border-color: var(--green); color: var(--green); }}
     .btn-warn {{ border-color: var(--gold); color: var(--gold); }}
     .btn-open {{ border-color: var(--blue); color: var(--blue); }}
@@ -762,6 +786,20 @@ class _HubHTTPServerV6(_HubHTTPServer):
 
 
 class _ScrubbedHubHandler(SimpleHTTPRequestHandler):
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+        )
+        super().end_headers()
+
     def do_GET(self) -> None:
         if self.path in {"", "/"}:
             hub_file = Path(self.directory) / "daily_hub.html"
