@@ -58,6 +58,16 @@ def evaluate_host_posture_score(disk_info: Dict[str, Any], security_info: Dict[s
             warnings.append("Legacy SMBv1 protocol may still be enabled")
             recommendations.append("Disable legacy SMBv1 protocol support to harden LAN attack surface.")
 
+        if security_info.get("lsa_ppl_enabled") is False:
+            score -= 10
+            warnings.append("LSASS Protected Process Light (RunAsPPL) is disabled")
+            recommendations.append(r"Enable LSASS RunAsPPL=1 in HKLM\SYSTEM\CurrentControlSet\Control\Lsa.")
+
+        if security_info.get("wdigest_cleartext_enabled") is True:
+            score -= 10
+            warnings.append("WDigest cleartext credential caching is enabled")
+            recommendations.append(r"Disable WDigest UseLogonCredential=0 in HKLM\SYSTEM\CurrentControlSet\SecurityProviders\WDigest.")
+
         events = security_info.get("events") or []
         if isinstance(events, list) and len(events) >= 5:
             score -= 5
@@ -117,10 +127,15 @@ def collect_host_posture(workspace_root=None) -> Dict[str, Any]:
             "$uac=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -Name EnableLUA -ErrorAction SilentlyContinue).EnableLUA -eq 1; "
             "$smb=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters' -Name SMB1 -ErrorAction SilentlyContinue).SMB1; "
             "$smbSafe=($null -eq $smb -or $smb -eq 0); "
+            "$lsa=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name RunAsPPL -ErrorAction SilentlyContinue); "
+            "$lsaPpl=if ($null -ne $lsa -and $null -ne $lsa.RunAsPPL) { [bool]($lsa.RunAsPPL -ge 1) } else { $null }; "
+            "$wd=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\SecurityProviders\\WDigest' -Name UseLogonCredential -ErrorAction SilentlyContinue); "
+            "$wdOn=if ($null -ne $wd -and $null -ne $wd.UseLogonCredential) { [bool]($wd.UseLogonCredential -eq 1) } else { $null }; "
             "$e=@(Get-WinEvent -FilterHashtable @{LogName='System';Level=2;StartTime=(Get-Date).AddDays(-1)} -MaxEvents 10 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
             "$af=@(Get-WinEvent -FilterHashtable @{LogName='System';Id=104;StartTime=(Get-Date).AddDays(-7)} -MaxEvents 5 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
             "@{defender=@{enabled=[bool]$d.AntivirusEnabled;realtime=[bool]$d.RealTimeProtectionEnabled};"
-            "firewall_all_active=[bool]$fwOk;uac_enabled=[bool]$uac;smbv1_disabled=[bool]$smbSafe;events=$e;anti_forensics_events=$af}"
+            "firewall_all_active=[bool]$fwOk;uac_enabled=[bool]$uac;smbv1_disabled=[bool]$smbSafe;"
+            "lsa_ppl_enabled=$lsaPpl;wdigest_cleartext_enabled=$wdOn;events=$e;anti_forensics_events=$af}"
             "|ConvertTo-Json -Depth 5 -Compress"
         )
         try:

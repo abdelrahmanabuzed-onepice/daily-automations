@@ -18,22 +18,29 @@ _URL_SCHEME_CHARS = frozenset(
 _URL_AUTH_STOP_CHARS = frozenset("/?#\"'<> \t\r\n\v\f,;)]}")
 
 _SECRET_KV_RE = re.compile(
-    r"""(?i)(['"]?\b(?:password|passwd|pass|app_pass(?:word)?|gmail_app_pass|x-api-key|api[_-]?key|access_token|refresh_token|auth_token|client_secret|token|secret)\b['"]?\s*[:=]\s*)(?!["']?\[REDACTED-CREDENTIAL\]["']?|%(?:\([^)\s]{1,64}\))?[#0\- +]{0,5}(?:\*|\d{1,4})?(?:\.(?:\*|\d{1,4}))?[hlL]?[diouxXeEfFgGcrsa](?![A-Za-z0-9_]))(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|[^\s,;}\]&]+)"""
+    r"""(?i)(['"]?(?:--|\b)(?:password|passwd|pass|app_pass(?:word)?|gmail_app_pass|x-goog-api-key|x-api-key|api[_-]?key|apikey|access_token|refresh_token|auth_token|client_secret|token|secret)\b['"]?\s*[:=]\s*)(?!["']?\[REDACTED-CREDENTIAL\]["']?|%(?:\([^)\s]{1,64}\))?[#0\- +]{0,5}(?:\*|\d{1,4})?(?:\.(?:\*|\d{1,4}))?[hlL]?[diouxXeEfFgGcrsa](?![A-Za-z0-9_]))(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|[^\s,;}\]&]+)"""
 )
 _BEARER_RE = re.compile(
-    r"(?i)(\b(?:Bearer|Basic|Token)\s+)(?!\[REDACTED-CREDENTIAL\])[A-Za-z0-9._\-+/=]+"
+    r"(?i)"
+    r"("
+    r"\b(?:Proxy-)?Authorization[\"']?\s*:\s*[\"']?(?:(?:Bearer|Basic|Token)\s+)?"
+    r"|\bBearer\s+"
+    r"|\b(?:Basic|Token)\s+(?=(?-i:[A-Za-z0-9._\-~+/=]*(?:[\d_\-~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))"
+    r")"
+    r"(?!(?:Bearer|Basic|Token)\s+\[REDACTED-CREDENTIAL\]|\[REDACTED-CREDENTIAL\])"
+    r"[A-Za-z0-9._\-+/=]+"
 )
 _TOKEN_PREFIX_RE = re.compile(
     r"\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}"
-    r"|gsk_[A-Za-z0-9]{16,}"
-    r"|pplx-[A-Za-z0-9]{16,}"
-    r"|nvapi-[A-Za-z0-9_-]{16,}"
-    r"|csk-[A-Za-z0-9]{16,}"
-    r"|AQ\.[A-Za-z0-9_-]{20,}"
+    r"|gsk_[A-Za-z0-9_-]{12,}"
+    r"|pplx-[A-Za-z0-9_-]{12,}"
+    r"|nvapi-[A-Za-z0-9_-]{12,}"
+    r"|csk-[A-Za-z0-9_-]{12,}"
+    r"|AQ\.[A-Za-z0-9_-]{16,}"
     r"|SG\.[A-Za-z0-9_-]{16,}"
-    r"|hf_[A-Za-z0-9]{16,}"
-    r"|github_pat_[A-Za-z0-9_]{16,}"
-    r"|gh[pousr]_[A-Za-z0-9]{16,}"
+    r"|hf_[A-Za-z0-9]{12,}"
+    r"|github_pat_[A-Za-z0-9_]{12,}"
+    r"|gh[pousr]_[A-Za-z0-9_]{12,}"
     r"|xox[baprs]-[0-9A-Za-z-]{10,}"
     r"|AIza[0-9A-Za-z_-]{16,}"
     r"|AKIA[0-9A-Z]{16})\b"
@@ -326,13 +333,13 @@ def redact_public_ips(text: str) -> str:
         return ""
 
     text = _scrub_url_userinfo(text)
-    if "=" in text or ":" in text or "bearer" in text.lower() or "basic" in text.lower() or "token" in text.lower():
+    if "=" in text or ":" in text or "bearer" in text.lower() or "basic" in text.lower() or "token" in text.lower() or "authorization" in text.lower():
         lowered = text.lower()
         if ("=" in text or ":" in text) and (
             "pass" in lowered or "token" in lowered or "secret" in lowered or "key" in lowered
         ):
             text = _SECRET_KV_RE.sub(rf"\1{CREDENTIAL_TOKEN}", text)
-        if "bearer" in lowered or "basic" in lowered or "token" in lowered:
+        if "bearer" in lowered or "basic" in lowered or "token" in lowered or "authorization" in lowered:
             text = _BEARER_RE.sub(rf"\1{CREDENTIAL_TOKEN}", text)
     if any(tok in text for tok in ("sk-", "gsk_", "pplx-", "nvapi-", "csk-", "AQ.", "SG.", "hf_", "github_pat_", "gh", "xox", "AIza", "AKIA")):
         text = _TOKEN_PREFIX_RE.sub(CREDENTIAL_TOKEN, text)

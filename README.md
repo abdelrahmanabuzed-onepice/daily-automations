@@ -1,7 +1,7 @@
 # Daily Personal Production Automations (`daily_automations`)
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/)
-[![Tests: 203 passed](https://img.shields.io/badge/Tests-203_passed-34d399)](tests/test_core.py)
+[![Tests: 206 passed](https://img.shields.io/badge/Tests-206_passed-34d399)](tests/test_core.py)
 [![Portfolio Hub](https://img.shields.io/badge/Portfolio-daily--automations-0ea5e9)](https://abdelrahmanabuzed-onepice.github.io/#daily-automations)
 
 A Python 3.9+ stdlib-first suite providing two complementary daily automations (R1 & R2) designed for daily laptop and mobile use without disturbing the existing **17:00** Antigravity Career & Project Progress review.
@@ -109,7 +109,7 @@ The radar includes per-source status and HTTP codes; a blocked source degrades
 the report while retaining leads from sources that succeeded. A live check on
 2026-11-29 parsed 25 Mostaql projects, received HTTP 403 from Wuzzuf, and read the
 NVD feed successfully. Source availability can change between runs.
-The default readers cover Mostaql and Wuzzuf; LinkedIn collection is not included.
+The default readers cover Nafezly, Kafiil, Mostaql, Wuzzuf, RemoteOK, and WeWorkRemotely; LinkedIn collection is not included.
 
 Practice comes from a built-in four-topic catalog and rotates away from completed
 topics. The selected practice remains pending until its `DRILL_DONE` confirmation
@@ -173,4 +173,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\uninstall_schedules.
 
 Maintained by **Abdelrahman Abouzed** — [GitHub `@abdelrahmanabuzed-onepice`](https://github.com/abdelrahmanabuzed-onepice) • [daily-automations Portfolio Overview](https://abdelrahmanabuzed-onepice.github.io/#daily-automations) • [100 Python Automation Arsenal](https://github.com/abdelrahmanabuzed-onepice/100-python-automation-arsenal).
 
-**بالعربية:** حزمة أتمتة يومية بلغة بايثون تشمل رادار الفرص البرمجية (مستقل ووظف)، تدريب البرمجة والأمن اليومي، وفحص أمان النظام مع تنقية تلقائية للتوكنات والعناوين العامة (`[REDACTED-IP]`).
+**بالعربية:** حزمة أتمتة يومية بلغة بايثون تشمل رادار الفرص البرمجية (نفذلي وكفيل ومستقل ووظف)، تدريب البرمجة والأمن اليومي، وفحص أمان النظام مع تنقية تلقائية للتوكنات والعناوين العامة (`[REDACTED-IP]`).

@@ -5,36 +5,71 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from daily_automations.core.ip_redactor import redact_data
 
 _XML_FORBIDDEN_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
-_CLOUD_META_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "instance-data"})
+_CLOUD_META_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "instance-data", "metadata"})
+
+
+def _is_blocked_imds_addr(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return (
+        addr.is_link_local
+        or addr.is_unspecified
+        or str(addr) in ("100.100.100.200", "fd00:ec2::254")
+    )
 
 
 def _is_ssrf_blocked_url(url: str) -> str | None:
-    if any(ch in (url or "") for ch in ("\r", "\n", "\x00")) or "%0d" in (url or "").lower() or "%0a" in (url or "").lower():
+    raw_url = url or ""
+    low_url = raw_url.lower()
+    if any(ch in raw_url for ch in ("\r", "\n", "\x00")) or "%0d" in low_url or "%0a" in low_url or "%00" in low_url:
         return "invalid_control_chars"
-    parts = urlsplit(url)
+    parts = urlsplit(raw_url)
     if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
         return "unsupported_scheme"
     host = (parts.hostname or "").strip().rstrip(".").lower()
-    if host in _CLOUD_META_HOSTS:
+    if not host or host in _CLOUD_META_HOSTS or host.endswith(".internal"):
         return "ssrf_blocked"
     try:
         addr = ipaddress.ip_address(host.split("%", 1)[0])
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-            addr = addr.ipv4_mapped
-        if addr.is_link_local or str(addr) == "100.100.100.200":
+        if _is_blocked_imds_addr(addr):
             return "ssrf_blocked"
+        return None
     except ValueError:
         pass
+
+    if host != "localhost":
+        try:
+            infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
+        except OSError:
+            infos = []
+        for info in infos:
+            try:
+                resolved = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+            except ValueError:
+                continue
+            if _is_blocked_imds_addr(resolved):
+                return "ssrf_blocked"
     return None
+
+
+class _SafeRedirectHandler(HTTPRedirectHandler):
+    """Validate redirect targets via _is_ssrf_blocked_url before following HTTP redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        reason = _is_ssrf_blocked_url(newurl)
+        if reason:
+            raise ValueError(reason)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 _DEFAULT_HEADERS = {
     'User-Agent': (
@@ -65,7 +100,8 @@ def fetch_page(url, timeout=5.0, no_network=False, headers=None):
         req_headers.update(headers)
     try:
         req = Request(url, headers=req_headers)
-        with urlopen(req, timeout=timeout) as response:
+        opener = build_opener(_SafeRedirectHandler)
+        with opener.open(req, timeout=timeout) as response:
             body = response.read(2_000_001)[:2_000_000].decode('utf-8', errors='replace')
             return {'status': 'ok', 'http_status': response.status, 'html': body}
     except HTTPError as exc:
@@ -73,7 +109,9 @@ def fetch_page(url, timeout=5.0, no_network=False, headers=None):
         exc.close()
         return {'status': 'blocked' if status == 403 else 'error', 'http_status': status, 'html': ''}
     except (OSError, ValueError, TimeoutError) as exc:
-        return {'status': 'error', 'html': '', 'error': type(exc).__name__}
+        msg = str(exc)
+        err = msg if msg in ("invalid_control_chars", "unsupported_scheme", "ssrf_blocked") else type(exc).__name__
+        return {'status': 'error', 'html': '', 'error': err}
 
 
 def fetch_html(url, timeout=5.0, no_network=False, headers=None):
@@ -316,9 +354,25 @@ def parse_nafezly_html(html_doc, base_url='https://nafezly.com'):
             continue
         seen.add(url)
         budget = ''
-        m_budget = re.search(r'(الميزانية\s*:\s*[^\n]+)', desc)
-        if m_budget:
-            budget = m_budget.group(1).strip()[:80]
+        for cand in node.walk():
+            if cand.tag == 'span' and 'fa-usd-circle' in cand.attrs.get('class', '').split():
+                # Find nearest parent span text containing the currency budget (e.g. "25 - 50 $")
+                pass
+        for cand in node.walk():
+            if cand.tag == 'span':
+                has_usd = any(
+                    sub.tag == 'span' and 'fa-usd-circle' in sub.attrs.get('class', '').split()
+                    for sub in cand.children if isinstance(sub, _Node)
+                )
+                if has_usd:
+                    cand_txt = _WS_RE.sub(' ', cand.text()).strip()
+                    if cand_txt:
+                        budget = cand_txt[:80]
+                        break
+        if not budget:
+            m_budget = re.search(r'(الميزانية\s*(?:المتوفرة)?\s*:?\s*[^\n]+)', desc)
+            if m_budget:
+                budget = m_budget.group(1).strip()[:80]
         lead_id = 'nafezly_' + hashlib.sha256(url.encode()).hexdigest()[:20]
         record = {
             'id': lead_id,
@@ -342,7 +396,7 @@ def parse_kafiil_html(html_doc, base_url='https://kafiil.com'):
     tree = _Tree()
     tree.feed(html_doc)
     leads, seen = [], set()
-    _closed_statuses = {'قيد التنفيذ', 'مكتمل', 'مغلق', 'ملغي', 'closed', 'completed'}
+    _closed_statuses = {'قيد التنفيذ', 'جاري التنفيذ', 'مكتمل', 'مغلق', 'ملغي', 'ملغى', 'منتهي', 'منتهية', 'بانتظار', 'معلق', 'closed', 'completed'}
     for node in tree.root.walk():
         classes = node.attrs.get('class', '').split()
         if 'project-box' not in classes:

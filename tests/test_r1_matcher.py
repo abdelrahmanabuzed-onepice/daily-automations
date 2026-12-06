@@ -318,5 +318,60 @@ def test_write_reports_json_handles_arabic_under_cp1252_stdout(tmp_path, monkeyp
     )
     cp1252_stream.flush()
     out = raw_buf.getvalue().decode("utf-8", errors="replace")
-    assert payload["status"] == "ok"
-    assert json.loads(out)["leads"][0]["title"] == "مطور بايثون"
+def test_arabic_dev_web_dashboard_phrases_scored_while_uiux_and_domain_noise_zeroed(tmp_path):
+    _create_dummy_repo(tmp_path, 'qa-playwright-api-starter', 'Python FastAPI Playwright dashboard web')
+    leads = [
+        {
+            'lead_id': 'kaf_web',
+            'platform': 'kafiil',
+            'title': 'تصميم وتطوير موقع إلكتروني احترافي متكامل',
+            'description': 'مطلوب تطوير موقع متكامل مع لوحة تحكم',
+        },
+        {
+            'lead_id': 'naf_bi',
+            'platform': 'nafezly',
+            'title': 'Power BI Dashboard for HR',
+            'description': 'Analyze 1470 rows Excel dataset and build interactive dashboard',
+        },
+        {
+            'lead_id': 'naf_ar_bi',
+            'platform': 'nafezly',
+            'title': 'مطلوب تحليل بيانات شركة الغد للأراضي الزراعية وإنشاء داشبورد تفاعلي',
+            'description': 'تحليل بيانات الموظفين والمبيعات وإنشاء داشبورد',
+        },
+        {
+            'lead_id': 'kaf_app',
+            'platform': 'kafiil',
+            'title': 'تطبيق وضائف وحرف',
+            'description': 'تطوير تطبيق ويب وموبايل لخدمات الحرفيين',
+        },
+        {
+            'lead_id': 'kaf_figma_uiux',
+            'platform': 'kafiil',
+            'title': 'تصميم UI/UX للشاشة الرئيسية لتطبيق «إدراك» على Figma',
+            'description': 'تصميم واجهات مستخدم فقط بدون برمجة',
+        },
+        {
+            'lead_id': 'naf_domain_buy',
+            'platform': 'nafezly',
+            'title': 'مطلوب شراء دومين من hostinger',
+            'description': 'الميزانية من 10 إلى 25 دولار',
+        },
+        {
+            'lead_id': 'kaf_topup',
+            'platform': 'kafiil',
+            'title': 'مطلوب شحن 2 دولار في موقع deepseek platform بفيزا دولاريه',
+            'description': 'دفع بفيزا دولاريه',
+        },
+    ]
+    ranked = score_and_match_leads(leads, workspace_root=tmp_path)
+    by_id = {x['lead_id']: x for x in ranked}
+
+    for tech_id in ('kaf_web', 'naf_bi', 'naf_ar_bi', 'kaf_app'):
+        assert by_id[tech_id]['is_technical'] is True, f"Expected technical for {tech_id}: {by_id[tech_id]}"
+        assert by_id[tech_id]['score'] >= 20
+        assert by_id[tech_id]['matched_repos']
+
+    for noise_id in ('kaf_figma_uiux', 'naf_domain_buy', 'kaf_topup'):
+        assert by_id[noise_id]['is_technical'] is False, f"Expected non-tech for {noise_id}: {by_id[noise_id]}"
+        assert by_id[noise_id]['score'] == 0

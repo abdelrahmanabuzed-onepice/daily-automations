@@ -101,6 +101,28 @@ _REPO_MATCH_STOPWORDS = {
 }
 
 
+_ARABIC_AND_BI_TECH_PHRASES = re.compile(
+    r"(?:"
+    r"\bpower\s+bi\b|"
+    r"\bdashboard\b|"
+    r"داشبورد|"
+    r"لوحة\s+تحكم|"
+    r"تحليل\s+(?:ال)?بيانات|"
+    r"تطوير\s+(?:موقع|مواقع|تطبيق|تطبيقات|نظام|أنظمة|منصة|برمج|ويب|متجر|لوحة|بايثون|api)|"
+    r"برمجة\s+(?:موقع|مواقع|تطبيق|تطبيقات|نظام|بوت)|"
+    r"إنشاء\s+(?:موقع|مواقع|تطبيق|تطبيقات|منصة|داشبورد|لوحة)|"
+    r"بناء\s+(?:موقع|تطبيق|منصة|نظام|لوحة)|"
+    r"تطبيق\s+(?:موبايل|جوال|أندرويد|اندرويد|ايفون|عقارات|وظائف|وضائف|تدريب|توصيل|متجر)|"
+    r"ويب\s+سايت|كويب\s+سايت"
+    r")",
+    re.IGNORECASE,
+)
+_EXPLICIT_NON_TECH_NOISE_RE = re.compile(
+    r"(?:شراء\s+دومين|حجز\s+دومين|شحن\s+\d+\s+دولار|فيزا\s+دولاريه|لايكات\s+انستجرام|تقييمات\s+خريطة|تفعيل\s+chatgpt\s+plus|تصميم\s+ui\s*/?\s*ux.*figma)",
+    re.IGNORECASE,
+)
+
+
 def _tokens(text):
     return set(re.findall(r'[\w]+', text.lower()))
 
@@ -152,17 +174,28 @@ def score_and_match_leads(leads, workspace_root=None, templates_path=None):
         title_text = str(lead.get('title', '') or '')
         desc_text = str(lead.get('description', lead.get('summary', '')) or '')
         title_lower = title_text.lower()
+        combined_text = f"{title_text} {desc_text}"
         title_words = _tokens(title_lower)
         desc_words = _tokens(desc_text)
         words = title_words | desc_words
         meaningful_words = words - _REPO_MATCH_STOPWORDS
         core_hits = words & CORE_TECH_KEYWORDS
         title_core_hits = title_words & CORE_TECH_KEYWORDS
+        if _ARABIC_AND_BI_TECH_PHRASES.search(combined_text) and not _EXPLICIT_NON_TECH_NOISE_RE.search(combined_text):
+            for m in _ARABIC_AND_BI_TECH_PHRASES.finditer(combined_text):
+                phrase_tok = m.group(0).strip().lower()
+                core_hits.add(phrase_tok)
+                if _ARABIC_AND_BI_TECH_PHRASES.search(title_text):
+                    title_core_hits.add(phrase_tok)
+            # Enrich repo matching tokens for web/dashboard/automation projects
+            meaningful_words = meaningful_words | {'python', 'fastapi', 'api', 'dashboard', 'web', 'data'}
         secondary_hits = words & SECONDARY_KEYWORDS
         off_domain_hits = words & OFF_DOMAIN_KEYWORDS
         # Passive format tokens (e.g. pdf/csv) surrounded by strong off-domain noise are not engineering gigs.
         only_passive_core = bool(core_hits) and core_hits <= PASSIVE_TECH_KEYWORDS
         non_tech_title_role = _is_non_tech_title_role(title_lower, title_words)
+        if _EXPLICIT_NON_TECH_NOISE_RE.search(combined_text):
+            non_tech_title_role = True
         suppressed_noise = (
             non_tech_title_role
             or (not core_hits and bool(off_domain_hits))

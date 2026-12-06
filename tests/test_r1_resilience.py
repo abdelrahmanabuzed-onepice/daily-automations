@@ -231,3 +231,117 @@ def test_parse_nafezly_and_kafiil_html_filters_closed_and_redacts_ips(monkeypatc
     rep = scrapers.collect_opportunities_report()
     assert rep["sources"]["nafezly"]["listing_count"] == 2
     assert rep["sources"]["kafiil"]["listing_count"] == 1
+
+
+def test_scraper_dns_rebinding_redirect_ssrf_prose_redaction_and_lsass_wdigest_posture(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import socket
+    import threading
+    from daily_automations.core.ip_redactor import redact_public_ips
+    from daily_automations.r2_mastery.host_posture import evaluate_host_posture_score
+
+    raw = (
+        'Proxy-Authorization: Basic dXNlcjpwYXNz '
+        'Authorization: rawtok444 '
+        '--password=flagSecret "client_secret": "sec_12345" '
+        'x-goog-api-key: goog_9988 ghs_serviceToken1234 github_pat_1234567890abcd '
+        'Basic docs explain Token bucket limits'
+    )
+    scrubbed = redact_public_ips(raw)
+    assert redact_public_ips(scrubbed) == scrubbed
+    assert "Proxy-Authorization: Basic [REDACTED-CREDENTIAL]" in scrubbed
+    assert "dXNlcjpwYXNz" not in scrubbed
+    assert "Authorization: [REDACTED-CREDENTIAL]" in scrubbed
+    assert "rawtok444" not in scrubbed
+    assert "flagSecret" not in scrubbed
+    assert "sec_12345" not in scrubbed
+    assert "goog_9988" not in scrubbed
+    assert "ghs_serviceToken1234" not in scrubbed
+    assert "github_pat_1234567890abcd" not in scrubbed
+    assert "Basic docs explain Token bucket limits" in scrubbed
+
+    for bad in (
+        "https://example.com/%00x",
+        "http://0.0.0.0/",
+        "http://[::]/",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "http://svc.internal/secret",
+    ):
+        res = scrapers.fetch_page(bad)
+        assert res["status"] == "error"
+        assert res["error"] in ("invalid_control_chars", "ssrf_blocked")
+
+    monkeypatch.setattr(
+        scrapers.socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", port))],
+    )
+    rebind = scrapers.fetch_page("https://rebind.example.org/jobs")
+    assert rebind["status"] == "error"
+    assert rebind["error"] == "ssrf_blocked"
+    monkeypatch.undo()
+
+    class _RedirHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+            self.end_headers()
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), _RedirHandler)
+    t = threading.Thread(target=srv.handle_request, daemon=True)
+    t.start()
+    try:
+        redir = scrapers.fetch_page(f"http://127.0.0.1:{srv.server_address[1]}/feed", timeout=2.0)
+        assert redir["status"] == "error"
+        assert redir["error"] == "ssrf_blocked"
+    finally:
+        t.join(timeout=2.0)
+        srv.server_close()
+
+    weak_lsa = evaluate_host_posture_score(
+        {"free_pct": 50.0},
+        {
+            "defender": {"enabled": True, "realtime": True},
+            "firewall_all_active": True,
+            "uac_enabled": True,
+            "smbv1_disabled": True,
+            "lsa_ppl_enabled": False,
+            "wdigest_cleartext_enabled": True,
+        },
+    )
+    assert weak_lsa["score"] == 80
+    assert any("RunAsPPL" in r for r in weak_lsa["recommendations"])
+    assert any("UseLogonCredential=0" in r for r in weak_lsa["recommendations"])
+
+
+def test_parse_nafezly_usd_circle_budget_and_kafiil_arabic_closed_variants():
+    nafezly_html = """
+    <div class="col-12 p-0 row d-flex">
+      <div class="col-12 col-lg-9 p-0">
+        <div><a href="https://nafezly.com/project/77001-bi-dash">Power BI Dashboard for HR</a></div>
+        <div><h3>تحليل بيانات 1470 موظف وإنشاء داشبورد تفاعلي</h3></div>
+      </div>
+      <div class="col-12 col-lg-3 p-0">
+        <div><span class="d-inline-block kufi"><span class="fal fa-usd-circle"></span> 25 - 50 $</span></div>
+      </div>
+    </div>
+    """
+    naf = scrapers.parse_nafezly_html(nafezly_html)
+    assert len(naf) == 1
+    assert naf[0]["location_or_budget"] == "25 - 50 $"
+
+    kafiil_html = """
+    <div id="projects">
+      <div class="project-box"><div class="info"><a href="/project/91001"><span class="tag">ملغى</span> تطوير موقع</a></div></div>
+      <div class="project-box"><div class="info"><a href="/project/91002"><span class="tag">منتهي</span> برمجة API</a></div></div>
+      <div class="project-box active"><div class="info"><a href="/project/91003"><span class="tag">مفتوح</span> تطوير نظام Python</a></div><p class="price">$50 - $100</p><p class="info-content">لوحة تحكم</p></div>
+    </div>
+    """
+    kaf = scrapers.parse_kafiil_html(kafiil_html)
+    assert len(kaf) == 1
+    assert kaf[0]["url"].endswith("/project/91003")
+
+
