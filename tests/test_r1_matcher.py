@@ -498,3 +498,71 @@ def test_non_tech_pm_vp_devrel_and_gmail_kyc_spam_rejected(tmp_path):
     assert by_id['real_appsec']['score'] >= 40
     assert 'bughunter-ai' in by_id['real_appsec']['matched_repos']
 
+
+def test_excludes_github_profile_from_catalog_and_rejects_director_country_mgr_coordinator(tmp_path):
+    profile_dir = tmp_path / 'github-profile'
+    profile_dir.mkdir(parents=True)
+    (profile_dir / '.git').mkdir()
+    (profile_dir / 'README.md').write_text(
+        'Python FastAPI Cybersecurity Playwright SQLite Automation DevSecOps QA Engineer',
+        encoding='utf-8',
+    )
+    _create_dummy_repo(tmp_path, 'bughunter-ai', 'Python cybersecurity TLS CSP audit')
+
+    leads = [
+        {
+            'lead_id': 'dir_sol_eng',
+            'platform': 'weworkremotely',
+            'title': 'RHONDOS Inc: Director, Solutions Engineering',
+            'description': 'SAP security observability threat detection and compliance automation.',
+        },
+        {
+            'lead_id': 'mgr_sol_eng',
+            'platform': 'remoteok',
+            'title': 'Manager, Solution Engineering (Acquisition)',
+            'description': 'AI and devops sales engineering leadership.',
+        },
+        {
+            'lead_id': 'country_mgr',
+            'platform': 'remoteok',
+            'title': 'Country Manager, Brazil',
+            'description': 'Enterprise cloud data and developer go-to-market.',
+        },
+        {
+            'lead_id': 'onboard_coord',
+            'platform': 'remoteok',
+            'title': 'SaaS Onboarding Coordinator, North America',
+            'description': 'Coordinate software data onboarding workflows.',
+        },
+        {
+            'lead_id': 'head_sol_arch',
+            'platform': 'remoteok',
+            'title': 'Head of Solutions Architecture - APJ',
+            'description': 'Lead cloud architecture partner teams.',
+        },
+        {
+            'lead_id': 'sales_dev_6oct',
+            'platform': 'nafezly',
+            'title': 'مطلوب مطور مبيعات صناعية للعدد والقطع والخامات بمدينة 6 أكتوبر',
+            'description': 'تطوير مبيعات خامات الصلب وخدمات فحص المعادن لورش التشغيل والمصانع.',
+        },
+        {
+            'lead_id': 'real_sec',
+            'platform': 'kafiil',
+            'title': 'مطلوب مهندس Cybersecurity',
+            'description': 'فحص أمان تطبيق ويب Python و TLS و CSP.',
+        },
+    ]
+
+    ranked = score_and_match_leads(leads, workspace_root=tmp_path)
+    by_id = {x['lead_id']: x for x in ranked}
+    for noise_id in ('dir_sol_eng', 'mgr_sol_eng', 'country_mgr', 'onboard_coord', 'head_sol_arch', 'sales_dev_6oct'):
+        assert by_id[noise_id]['is_technical'] is False, f"Expected rejected for {noise_id}: {by_id[noise_id]}"
+        assert by_id[noise_id]['score'] == 0
+        assert by_id[noise_id]['matched_repos'] == []
+
+    assert by_id['real_sec']['is_technical'] is True
+    assert 'github-profile' not in by_id['real_sec']['matched_repos']
+    assert 'bughunter-ai' in by_id['real_sec']['matched_repos']
+
+

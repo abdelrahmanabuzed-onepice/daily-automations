@@ -68,6 +68,16 @@ def evaluate_host_posture_score(disk_info: Dict[str, Any], security_info: Dict[s
             warnings.append("WDigest cleartext credential caching is enabled")
             recommendations.append(r"Disable WDigest UseLogonCredential=0 in HKLM\SYSTEM\CurrentControlSet\SecurityProviders\WDigest.")
 
+        if security_info.get("tamper_protection_enabled") is False:
+            score -= 10
+            warnings.append("Microsoft Defender Tamper Protection is disabled")
+            recommendations.append("Enable Microsoft Defender Tamper Protection (IsTamperProtected=True) to protect security controls.")
+
+        if security_info.get("script_block_logging_enabled") is False:
+            score -= 5
+            warnings.append("PowerShell Script Block Logging (Event ID 4104) is disabled")
+            recommendations.append("Enable PowerShell Script Block Logging for incident-response command visibility.")
+
         events = security_info.get("events") or []
         if isinstance(events, list) and len(events) >= 5:
             score -= 5
@@ -131,11 +141,15 @@ def collect_host_posture(workspace_root=None) -> Dict[str, Any]:
             "$lsaPpl=if ($null -ne $lsa -and $null -ne $lsa.RunAsPPL) { [bool]($lsa.RunAsPPL -ge 1) } else { $null }; "
             "$wd=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\SecurityProviders\\WDigest' -Name UseLogonCredential -ErrorAction SilentlyContinue); "
             "$wdOn=if ($null -ne $wd -and $null -ne $wd.UseLogonCredential) { [bool]($wd.UseLogonCredential -eq 1) } else { $null }; "
+            "$tp=if ($d -and $null -ne $d.IsTamperProtected) { [bool]$d.IsTamperProtected } else { $null }; "
+            "$psLog=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging' -Name EnableScriptBlockLogging -ErrorAction SilentlyContinue); "
+            "$psOn=if ($null -ne $psLog -and $null -ne $psLog.EnableScriptBlockLogging) { [bool]($psLog.EnableScriptBlockLogging -eq 1) } else { $null }; "
             "$e=@(Get-WinEvent -FilterHashtable @{LogName='System';Level=2;StartTime=(Get-Date).AddDays(-1)} -MaxEvents 10 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
             "$af=@(Get-WinEvent -FilterHashtable @{LogName='System';Id=104;StartTime=(Get-Date).AddDays(-7)} -MaxEvents 5 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
             "@{defender=@{enabled=[bool]$d.AntivirusEnabled;realtime=[bool]$d.RealTimeProtectionEnabled};"
             "firewall_all_active=[bool]$fwOk;uac_enabled=[bool]$uac;smbv1_disabled=[bool]$smbSafe;"
-            "lsa_ppl_enabled=$lsaPpl;wdigest_cleartext_enabled=$wdOn;events=$e;anti_forensics_events=$af}"
+            "lsa_ppl_enabled=$lsaPpl;wdigest_cleartext_enabled=$wdOn;tamper_protection_enabled=$tp;"
+            "script_block_logging_enabled=$psOn;events=$e;anti_forensics_events=$af}"
             "|ConvertTo-Json -Depth 5 -Compress"
         )
         try:

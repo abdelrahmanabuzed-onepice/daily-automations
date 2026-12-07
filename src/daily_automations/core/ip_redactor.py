@@ -18,7 +18,7 @@ _URL_SCHEME_CHARS = frozenset(
 _URL_AUTH_STOP_CHARS = frozenset("/?#\"'<> \t\r\n\v\f,;)]}")
 
 _SECRET_KV_RE = re.compile(
-    r"""(?i)(['"]?(?:--|\b)(?:password|passwd|pass|app_pass(?:word)?|gmail_app_pass|x-goog-api-key|x-api-key|api[_-]?key|apikey|access_token|refresh_token|auth_token|client_secret|token|secret)\b['"]?\s*[:=]\s*)(?!["']?\[REDACTED-CREDENTIAL\]["']?|%(?:\([^)\s]{1,64}\))?[#0\- +]{0,5}(?:\*|\d{1,4})?(?:\.(?:\*|\d{1,4}))?[hlL]?[diouxXeEfFgGcrsa](?![A-Za-z0-9_]))(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|[^\s,;}\]&]+)"""
+    r"""(?i)(['"]?(?:--|\b)(?:password|passwd|pass|app_pass(?:word)?|gmail_app_pass|x-goog-api-key|x-api-key|api[_-]?key|apikey|access_token|refresh_token|auth_token|client_secret|secret_key|token|secret)\b['"]?\s*[:=]\s*)(?!["']?\[REDACTED-CREDENTIAL\]["']?|%(?:\([^)\s]{1,64}\))?[#0\- +]{0,5}(?:\*|\d{1,4})?(?:\.(?:\*|\d{1,4}))?[hlL]?[diouxXeEfFgGcrsa](?![A-Za-z0-9_]))(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|[^\s,;}\]&]+)"""
 )
 _BEARER_RE = re.compile(
     r"(?i)"
@@ -31,13 +31,13 @@ _BEARER_RE = re.compile(
     r"[A-Za-z0-9._\-+/=]+"
 )
 _TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}"
+    r"\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}"
     r"|gsk_[A-Za-z0-9_-]{12,}"
     r"|pplx-[A-Za-z0-9_-]{12,}"
     r"|nvapi-[A-Za-z0-9_-]{12,}"
     r"|csk-[A-Za-z0-9_-]{12,}"
-    r"|AQ\.[A-Za-z0-9_-]{16,}"
-    r"|SG\.[A-Za-z0-9_-]{16,}"
+    r"|AQ\.[A-Za-z0-9_-]{12,}"
+    r"|SG\.[A-Za-z0-9._-]{12,}"
     r"|hf_[A-Za-z0-9]{12,}"
     r"|github_pat_[A-Za-z0-9_]{12,}"
     r"|gh[pousr]_[A-Za-z0-9_]{12,}"
@@ -46,8 +46,11 @@ _TOKEN_PREFIX_RE = re.compile(
     r"|AKIA[0-9A-Z]{16})\b"
 )
 _WIN_USER_PATH_RE = re.compile(
-    r"([A-Za-z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|\[REDACTED-USER\])(?:[\\/]|$))([^\\/\r\n\"']+)",
+    r"([A-Za-z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|<USER>|\[REDACTED-USER\])(?:[\\/]|$))([^\\/:*?\"<>|\r\n';]+)",
     re.IGNORECASE,
+)
+_LINUX_HOME_PATH_RE = re.compile(
+    r"(/home/)(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|$))([^/\r\n\s\"';<>]+)"
 )
 _BRACKETED_IPV6_RE = re.compile(
     r"\[([0-9a-fA-F:.]{2,45}(?:%[A-Za-z0-9._-]+)?)\](?::(\d{1,5}))?"
@@ -345,6 +348,8 @@ def redact_public_ips(text: str) -> str:
         text = _TOKEN_PREFIX_RE.sub(CREDENTIAL_TOKEN, text)
     if ":\\" in text or ":/" in text:
         text = _WIN_USER_PATH_RE.sub(r"\1[REDACTED-USER]", text)
+    if "/home/" in text:
+        text = _LINUX_HOME_PATH_RE.sub(r"\1[REDACTED-USER]", text)
 
     if "[" in text:
         text = _BRACKETED_IPV6_RE.sub(

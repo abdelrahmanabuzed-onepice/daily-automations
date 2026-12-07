@@ -57,6 +57,7 @@ NON_TECH_TITLE_PHRASES = (
     'account manager', 'project manager', 'program manager', 'senior manager',
     'product manager', 'vice president', 'regional vice president', 'developer relations',
     'collaborative physician', 'hr business partner',
+    'مطور مبيعات', 'تطوير مبيعات', 'مندوب مبيعات',
     'كاتب محتوى', 'كاتب سكريبت', 'كاتب سكربت',
 )
 NON_TECH_TITLE_WORDS = {
@@ -190,6 +191,20 @@ def _tokens(text):
     return set(re.findall(r'[\w]+', text.lower()))
 
 
+_EXCLUDED_CATALOG_REPOS = {
+    'github-profile',
+    'revenue_launchpad',
+    'smtp_sender_suite',
+    'cses_mailer',
+    'cses_mailer_source',
+    'yahoo_imap_test',
+    'domain_collector',
+    'email_validator',
+    'email-form-checker',
+    'valid_mail',
+}
+
+
 def load_capability_catalog(workspace_root=None):
     root = Path(workspace_root) if workspace_root else AppConfig.from_workspace().workspace_root
     catalog = []
@@ -197,7 +212,7 @@ def load_capability_catalog(workspace_root=None):
         if not parent.is_dir():
             continue
         for repo in sorted(parent.iterdir()):
-            if not repo.is_dir() or not (repo / '.git').exists():
+            if not repo.is_dir() or repo.name.lower() in _EXCLUDED_CATALOG_REPOS or not (repo / '.git').exists():
                 continue
             readme = repo / 'README.md'
             try:
@@ -208,9 +223,28 @@ def load_capability_catalog(workspace_root=None):
     return redact_data(catalog)
 
 
+_LEADERSHIP_NON_TECH_PHRASES = (
+    'developer relations',
+    'regional vice president',
+    'vice president',
+    'product manager',
+    'country manager',
+    'onboarding coordinator',
+    'solution engineering',
+    'solutions engineering',
+    'solutions architecture',
+    'head of ',
+    'director,',
+    'director of ',
+    'مطور مبيعات',
+    'تطوير مبيعات',
+    'مندوب مبيعات',
+)
+
+
 def _is_non_tech_title_role(title_lower, title_words):
     """Detect non-technical corporate/creative/civil titles whose company bio may mention tech."""
-    if any(phrase in title_lower for phrase in ('developer relations', 'regional vice president', 'vice president', 'product manager')):
+    if any(phrase in title_lower for phrase in _LEADERSHIP_NON_TECH_PHRASES):
         return True
 
     if title_words & PHYSICAL_ENGINEERING_TITLE_WORDS:

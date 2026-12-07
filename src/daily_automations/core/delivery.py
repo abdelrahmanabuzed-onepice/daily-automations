@@ -55,12 +55,17 @@ def _esc(value: Any) -> str:
 
 
 def _safe_url(url: Any) -> str:
-    raw = redact_public_ips(str(url or "")).strip()
-    if not raw:
+    raw_orig = str(url or "").strip()
+    low = raw_orig.lower()
+    if not raw_orig or any(c in raw_orig for c in ("\r", "\n", "\x00")) or "%0d" in low or "%0a" in low or "%00" in low:
         return "#"
-    parsed = urlparse(raw)
+    parse_in = raw_orig.replace("[REDACTED-IP]", "redacted-ip.invalid")
+    try:
+        parsed = urlparse(parse_in)
+    except ValueError:
+        return "#"
     if parsed.scheme.lower() in {"http", "https", "mailto"}:
-        return html.escape(raw, quote=True)
+        return html.escape(redact_public_ips(raw_orig), quote=True)
     return "#"
 
 
@@ -792,6 +797,8 @@ class _ScrubbedHubHandler(SimpleHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("X-Permitted-Cross-Domain-Policies", "none")
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",

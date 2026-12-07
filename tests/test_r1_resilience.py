@@ -345,3 +345,65 @@ def test_parse_nafezly_usd_circle_budget_and_kafiil_arabic_closed_variants():
     assert kaf[0]["url"].endswith("/project/91003")
 
 
+def test_cycle223_linux_home_secret_key_ssrf_multicast_tamper_headers_and_safe_url(tmp_path):
+    import threading
+    import urllib.request
+    from daily_automations.core import delivery
+    from daily_automations.core.ip_redactor import CREDENTIAL_TOKEN, REDACTION_TOKEN, redact_public_ips
+    from daily_automations.r1_radar import scrapers
+    from daily_automations.r2_mastery.host_posture import evaluate_host_posture_score
+
+    # 1. ip_redactor: /home/<USER>, secret_key, 12+ sk-/AQ./SG., and ; path delimiter + idempotency
+    raw = (
+        r"nix=/home/abdelrahman/.ssh/key;next=1 win=C:\Users\abdelrahman;next=1 "
+        "secret_key=skey_secret_99 sk-live-AbCdEf123456 AQ.AbCdEf123456 SG.AbCdEf123456 "
+        "bind=0.0.0.0 bind6=:: peer=93.184.216.34"
+    )
+    once = redact_public_ips(raw)
+    assert redact_public_ips(once) == once
+    assert "/home/[REDACTED-USER]/.ssh/key;next=1" in once
+    assert r"C:\Users\[REDACTED-USER];next=1" in once
+    assert f"secret_key={CREDENTIAL_TOKEN}" in once
+    assert REDACTION_TOKEN in once
+    assert "0.0.0.0" in once and "::" in once
+    for leaked in ("abdelrahman", "skey_secret_99", "sk-live-AbCdEf123456", "AQ.AbCdEf123456", "SG.AbCdEf123456", "93.184.216.34"):
+        assert leaked not in once
+
+    # 2. scrapers: blocks .onion, .localdomain, .home.arpa, multicast, malformed [bad IPv6, and NaN timeout
+    for bad in ("http://hidden.onion/", "https://host.localdomain/x", "http://nas.home.arpa/", "http://224.0.0.1/", "http://[bad"):
+        r = scrapers.fetch_page(bad, timeout=float("nan"))
+        assert r["status"] == "error"
+        assert r["error"] in ("ssrf_blocked", "unsupported_scheme")
+
+    # 3. host_posture: Tamper Protection & PowerShell Script Block Logging checks
+    weak = evaluate_host_posture_score(
+        {"free_pct": 50.0},
+        {
+            "defender": {"enabled": True, "realtime": True},
+            "firewall_all_active": True,
+            "uac_enabled": True,
+            "smbv1_disabled": True,
+            "tamper_protection_enabled": False,
+            "script_block_logging_enabled": False,
+        },
+    )
+    assert weak["score"] == 85
+    assert any("Tamper Protection" in rec for rec in weak["recommendations"])
+    assert any("Script Block Logging" in rec for rec in weak["recommendations"])
+
+    # 4. delivery: _safe_url handles raw/redacted public IP URLs without ValueError & rejects CRLF; Hub headers include CORP/X-Permitted
+    assert delivery._safe_url("https://93.184.216.34/lead?id=1") == f"https://{REDACTION_TOKEN}/lead?id=1"
+    assert delivery._safe_url("https://example.org/%0d%0aSet-Cookie:a=1") == "#"
+
+    (tmp_path / "daily_hub.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+    with delivery.create_hub_server(tmp_path, port=0) as srv:
+        t = threading.Thread(target=srv.handle_request, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/", timeout=3.0) as resp:
+                assert resp.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+                assert resp.headers.get("X-Permitted-Cross-Domain-Policies") == "none"
+        finally:
+            t.join(timeout=2.0)
+
+

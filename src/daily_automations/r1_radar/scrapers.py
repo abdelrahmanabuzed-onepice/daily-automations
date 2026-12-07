@@ -1,8 +1,10 @@
 """Bounded public listing readers. Network failures produce empty results."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import html
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -16,6 +18,7 @@ from daily_automations.core.ip_redactor import redact_data
 
 _XML_FORBIDDEN_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _CLOUD_META_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "instance-data", "metadata"})
+_BLOCKED_INTERNAL_SUFFIXES = (".internal", ".onion", ".localdomain", ".home.arpa", ".lan", ".arpa", ".invalid")
 
 
 def _is_blocked_imds_addr(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -24,6 +27,7 @@ def _is_blocked_imds_addr(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -
     return (
         addr.is_link_local
         or addr.is_unspecified
+        or addr.is_multicast
         or str(addr) in ("100.100.100.200", "fd00:ec2::254")
     )
 
@@ -33,11 +37,14 @@ def _is_ssrf_blocked_url(url: str) -> str | None:
     low_url = raw_url.lower()
     if any(ch in raw_url for ch in ("\r", "\n", "\x00")) or "%0d" in low_url or "%0a" in low_url or "%00" in low_url:
         return "invalid_control_chars"
-    parts = urlsplit(raw_url)
+    try:
+        parts = urlsplit(raw_url)
+    except ValueError:
+        return "unsupported_scheme"
     if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
         return "unsupported_scheme"
     host = (parts.hostname or "").strip().rstrip(".").lower()
-    if not host or host in _CLOUD_META_HOSTS or host.endswith(".internal"):
+    if not host or host in _CLOUD_META_HOSTS or host.endswith(_BLOCKED_INTERNAL_SUFFIXES):
         return "ssrf_blocked"
     try:
         addr = ipaddress.ip_address(host.split("%", 1)[0])
@@ -86,7 +93,7 @@ _WS_RE = re.compile(r'\s+')
 def _strip_html(text):
     if not text:
         return ''
-    return _WS_RE.sub(' ', _TAG_RE.sub(' ', str(text))).strip()
+    return _WS_RE.sub(' ', _TAG_RE.sub(' ', html.unescape(str(text)))).strip()
 
 
 def fetch_page(url, timeout=5.0, no_network=False, headers=None):
@@ -99,9 +106,16 @@ def fetch_page(url, timeout=5.0, no_network=False, headers=None):
     if headers:
         req_headers.update(headers)
     try:
+        safe_timeout = float(timeout)
+    except (TypeError, ValueError):
+        safe_timeout = 5.0
+    if not math.isfinite(safe_timeout):
+        safe_timeout = 5.0
+    safe_timeout = max(0.2, min(safe_timeout, 30.0))
+    try:
         req = Request(url, headers=req_headers)
         opener = build_opener(_SafeRedirectHandler)
-        with opener.open(req, timeout=timeout) as response:
+        with opener.open(req, timeout=safe_timeout) as response:
             body = response.read(2_000_001)[:2_000_000].decode('utf-8', errors='replace')
             return {'status': 'ok', 'http_status': response.status, 'html': body}
     except HTTPError as exc:
