@@ -55,12 +55,15 @@ NON_TECH_TITLE_PHRASES = (
     'story writer', 'language coach', 'care specialist', 'data strategy',
     'talent acquisition', 'human resources', 'customer success',
     'account manager', 'project manager', 'program manager', 'senior manager',
+    'product manager', 'vice president', 'regional vice president', 'developer relations',
+    'collaborative physician', 'hr business partner',
+    'كاتب محتوى', 'كاتب سكريبت', 'كاتب سكربت',
 )
 NON_TECH_TITLE_WORDS = {
     'sales', 'marketer', 'marketing', 'accountant', 'accounting', 'controller',
     'recruiter', 'recruiting', 'writer', 'copywriter', 'translator',
     'coach', 'teacher', 'tutor', 'consultant', 'consulting', 'compensation',
-    'events',
+    'events', 'physician', 'كاتب',
 }
 OFF_DOMAIN_KEYWORDS = {
     # Video ads / editing / graphic design / branding
@@ -118,9 +121,69 @@ _ARABIC_AND_BI_TECH_PHRASES = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_NON_TECH_NOISE_RE = re.compile(
-    r"(?:شراء\s+دومين|حجز\s+دومين|شحن\s+\d+\s+دولار|فيزا\s+دولاريه|لايكات\s+انستجرام|تقييمات\s+خريطة|تفعيل\s+chatgpt\s+plus|تصميم\s+ui\s*/?\s*ux.*figma)",
+    r"(?:شراء\s+دومين|حجز\s+دومين|شحن\s+\d+\s+دولار|فيزا\s+دولاريه|لايكات\s+انستجرام|تقييمات\s+خريطة|تفعيل\s+chatgpt\s+plus|فيديوهات\s+فيروسية|كتابة\s+سكريبت(?:ات)?\s+(?:ل)?فيديو|(?:ال)?دردشة\s+(?:ال)?صوتية|ملفات\s+svga|موشن\s+جرافيك|(?:إنشاء|انشاء|عمل|توفير|مطلوب)\s+(?:\d+\s+)?(?:حساب(?:ات)?|إ?ايميل(?:ات)?)\s+(?:gmail|جيميل)|(?:^|\s)\d+\s+(?:إ?ايميل(?:ات)?|حساب(?:ات)?)\s+(?:gmail|جيميل)|توثيق\s+\d*\s*حساب(?:ات)?.*(?:بطاقة|هوية))",
     re.IGNORECASE,
 )
+
+_UIUX_DESIGN_SIGNAL_RE = re.compile(
+    r"(?:"
+    r"\b(?:ui\s*/?\s*ux|ux\s*/?\s*ui)\b|"
+    r"\b(?:figma|adobe\s+xd|sketch|wireframes?|mockups?|invision|zeplin)\b|"
+    r"(?:فيجما|فيقما|أدوبي\s*إكس\s*دي|وايرفريم|بروتوتايب)|"
+    r"(?:مصمم|تصميم)\s+(?:واجهات(?:\s+(?:المستخدم|تطبيق|تطبيقات|موقع|مواقع|ويب))?|تجربة\s+المستخدم)"
+    r")",
+    re.IGNORECASE,
+)
+_DESIGN_HANDOFF_STRIP_RE = re.compile(
+    r"(?:"
+    r"(?:جاهز(?:ة|ين)?|مجهز(?:ة)?|تسليم|معد(?:ة)?)\s+ل(?:فرق|فريق|مرحلة)?\s*(?:البرمجة|التطوير|المطورين|المبرمجين)|"
+    r"قبل\s+(?:البدء\s+في\s+)?(?:تنفيذها|التنفيذ|البرمجة|التطوير)|"
+    r"(?:بدون|دون)\s+(?:برمجة|كود|تطوير)|"
+    r"(?:تصميم|واجهات)\s+فقط|"
+    r"(?:ready\s+for|hand\s*-?\s*off\s+to)\s+(?:dev(?:elopment|elopers?)|engineering|programmers?)|"
+    r"(?:no|without)\s+(?:coding|programming|development)|"
+    r"(?:design|ui\s*/?\s*ux|figma)\s+only"
+    r")",
+    re.IGNORECASE,
+)
+_CODING_IMPLEMENTATION_RE = re.compile(
+    r"(?:"
+    r"\b(?:python|fastapi|django|flask|react|next\.?js|vue|nuxt|angular|svelte|typescript|javascript|node\.?js|"
+    r"flutter|dart|swift|kotlin|react\s+native|laravel|php|asp\.?net|dotnet|c#|golang|rust|java|"
+    r"html|css|scss|sass|tailwind|bootstrap|sql|sqlite|postgres|postgresql|mysql|mongodb|"
+    r"api|rest\s+api|graphql|backend|back-end|back\s+end|frontend|front-end|front\s+end|"
+    r"full-stack|fullstack|devops|cybersecurity|appsec|pentest|security\s+engineer|"
+    r"qa\s+engineer|playwright|selenium|pytest|automation\s+engineer|software\s+engineer|"
+    r"software\s+developer|web\s+developer|mobile\s+developer)\b|"
+    r"تحويل\s+(?:التصميم|تصميم|ملف|ملفات|واجهات|figma|فيجما|xd).*?(?:إلى|الى|لـ?)\s*(?:كود|برمجة|موقع|تطبيق|صفحة|html|css|react|flutter)|"
+    r"(?:تطوير\s+وبرمجة|برمجة\s+وتطوير|تنفيذ\s+برمجي|تطوير\s+الواجهات\s+الأمامية|برمجة\s+تطبيق|برمجة\s+موقع|تطوير\s+موقع|تطوير\s+تطبيق|تطوير\s+نظام|بناء\s+النظام\s+الخلفي|ربط\s+api)|"
+    r"(?:^|[\s،.(])(?:مبرمج|مطور\s+(?:ويب|مواقع|تطبيقات|واجهات|فرونت|باك)|مهندس\s+(?:أمن|cybersecurity|برمجيات|جودة)|أمن\s+سيبراني|أمن\s+تطبيقات|فحص\s+(?:أمن|ثغرات|اختراق))"
+    r")",
+    re.IGNORECASE,
+)
+_EXPLICIT_DEV_HIRE_RE = re.compile(
+    r"(?:مطلوب\s+(?:مبرمج|مطور)|نبحث\s+عن\s+(?:مبرمج|مطور)|hiring\s+(?:a\s+)?(?:developer|programmer|engineer))",
+    re.IGNORECASE,
+)
+
+
+def is_pure_uiux_design_gig(title: str, description: str = '') -> bool:
+    """Return True for pure UI/UX / Figma design gigs that lack coding/implementation terms."""
+    title_text = str(title or '')
+    desc_text = str(description or '')
+    combined = f'{title_text} {desc_text}'
+    if not _UIUX_DESIGN_SIGNAL_RE.search(combined):
+        return False
+
+    cleaned_title = _DESIGN_HANDOFF_STRIP_RE.sub(' ', title_text)
+    cleaned_combined = _DESIGN_HANDOFF_STRIP_RE.sub(' ', combined)
+
+    if _UIUX_DESIGN_SIGNAL_RE.search(title_text) and not _CODING_IMPLEMENTATION_RE.search(cleaned_title):
+        if _EXPLICIT_DEV_HIRE_RE.search(cleaned_combined):
+            return False
+        return True
+
+    return not bool(_CODING_IMPLEMENTATION_RE.search(cleaned_combined))
 
 
 def _tokens(text):
@@ -147,6 +210,9 @@ def load_capability_catalog(workspace_root=None):
 
 def _is_non_tech_title_role(title_lower, title_words):
     """Detect non-technical corporate/creative/civil titles whose company bio may mention tech."""
+    if any(phrase in title_lower for phrase in ('developer relations', 'regional vice president', 'vice president', 'product manager')):
+        return True
+
     if title_words & PHYSICAL_ENGINEERING_TITLE_WORDS:
         if not (title_words & PHYSICAL_OVERRIDE_TECH_WORDS):
             return True
@@ -181,7 +247,8 @@ def score_and_match_leads(leads, workspace_root=None, templates_path=None):
         meaningful_words = words - _REPO_MATCH_STOPWORDS
         core_hits = words & CORE_TECH_KEYWORDS
         title_core_hits = title_words & CORE_TECH_KEYWORDS
-        if _ARABIC_AND_BI_TECH_PHRASES.search(combined_text) and not _EXPLICIT_NON_TECH_NOISE_RE.search(combined_text):
+        pure_uiux_design = is_pure_uiux_design_gig(title_text, desc_text)
+        if _ARABIC_AND_BI_TECH_PHRASES.search(combined_text) and not _EXPLICIT_NON_TECH_NOISE_RE.search(combined_text) and not pure_uiux_design:
             for m in _ARABIC_AND_BI_TECH_PHRASES.finditer(combined_text):
                 phrase_tok = m.group(0).strip().lower()
                 core_hits.add(phrase_tok)
@@ -194,7 +261,7 @@ def score_and_match_leads(leads, workspace_root=None, templates_path=None):
         # Passive format tokens (e.g. pdf/csv) surrounded by strong off-domain noise are not engineering gigs.
         only_passive_core = bool(core_hits) and core_hits <= PASSIVE_TECH_KEYWORDS
         non_tech_title_role = _is_non_tech_title_role(title_lower, title_words)
-        if _EXPLICIT_NON_TECH_NOISE_RE.search(combined_text):
+        if _EXPLICIT_NON_TECH_NOISE_RE.search(combined_text) or pure_uiux_design:
             non_tech_title_role = True
         suppressed_noise = (
             non_tech_title_role

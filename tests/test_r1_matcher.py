@@ -375,3 +375,126 @@ def test_arabic_dev_web_dashboard_phrases_scored_while_uiux_and_domain_noise_zer
     for noise_id in ('kaf_figma_uiux', 'naf_domain_buy', 'kaf_topup'):
         assert by_id[noise_id]['is_technical'] is False, f"Expected non-tech for {noise_id}: {by_id[noise_id]}"
         assert by_id[noise_id]['score'] == 0
+
+
+def test_pure_uiux_figma_gigs_and_video_scriptwriters_rejected_while_dev_security_kept(tmp_path):
+    _create_dummy_repo(tmp_path, 'bughunter-ai', 'Python cybersecurity web application security audit')
+    _create_dummy_repo(tmp_path, 'qa-playwright-api-starter', 'React Next.js Flutter Playwright API HTML CSS')
+    leads = [
+        {
+            'lead_id': 'uxui_real_estate_figma',
+            'platform': 'mostaql',
+            'title': 'تصميم UX/UI كامل (Figma) لمنصة جوال وويب لإدارة العقارات المشتركة',
+            'description': (
+                'نبحث عن مصمم UX/UI لتصميم منتج متكامل (تطبيق جوال بوابة ويب) لإدارة العمارات. '
+                'الهدف: حزمة تصميم جاهزة لفرق البرمجة. القنوات: جوال (iOS وAndroid) وبوابة ويب.'
+            ),
+        },
+        {
+            'lead_id': 'uxui_en_figma_handoff',
+            'platform': 'weworkremotely',
+            'title': 'UI/UX Designer (Figma & Adobe XD) for SaaS Web & Mobile App',
+            'description': 'Deliverables: Figma wireframes and prototype ready for developers (iOS and Android, no coding).',
+        },
+        {
+            'lead_id': 'uxui_future_flutter',
+            'platform': 'mostaql',
+            'title': 'مصمم واجهات UX/UI لتطبيق جوال باستخدام Figma',
+            'description': 'تصميم الشاشات في فيجما فقط وسيتم تسليم التصميم لمطوري Flutter لاحقاً.',
+        },
+        {
+            'lead_id': 'video_script_writer',
+            'platform': 'mostaql',
+            'title': 'كاتب محتوى سكريبتات لفيديوهات يفهم السوق السعودي تمامًا',
+            'description': 'مطلوب كاتب محتوى إبداعي متخصص في الفيديوهات الفيروسية ولدينا 25 سكريبت مكتوباً.',
+        },
+        {
+            'lead_id': 'sec_review_uiux',
+            'platform': 'kafiil',
+            'title': 'مطلوب مهندس Cybersecurity',
+            'description': (
+                'مطلوب مهندس Cybersecurity لمراجعة تصميم UI/UX لتطبيق ويب أبحث عن مهندس أمن سيبراني '
+                'لديه خبرة في Web Application Security لمراجعة تصميم واجهات وتجربة المستخدم (UI/UX) قبل البدء في تنفيذها برمجيًا.'
+            ),
+        },
+        {
+            'lead_id': 'figma_to_react',
+            'platform': 'mostaql',
+            'title': 'تحويل تصميم Figma UX/UI إلى واجهات React و Next.js',
+            'description': 'لدينا ملف Figma جاهز والمطلوب برمجة الواجهات الأمامية بـ React و Tailwind CSS وربط API.',
+        },
+        {
+            'lead_id': 'flutter_from_figma',
+            'platform': 'kafiil',
+            'title': 'تطوير وبرمجة تطبيق Flutter حسب تصميم Figma الجاهز',
+            'description': 'بناء التطبيق على Android وiOS باستخدام Flutter مع ربط Back-End API.',
+        },
+    ]
+
+    ranked = score_and_match_leads(leads, workspace_root=tmp_path)
+    by_id = {x['lead_id']: x for x in ranked}
+
+    for reject_id in ('uxui_real_estate_figma', 'uxui_en_figma_handoff', 'uxui_future_flutter', 'video_script_writer'):
+        assert by_id[reject_id]['is_technical'] is False, f"Expected rejected for {reject_id}: {by_id[reject_id]}"
+        assert by_id[reject_id]['score'] == 0
+        assert by_id[reject_id]['matched_repos'] == []
+
+    for keep_id in ('sec_review_uiux', 'figma_to_react', 'flutter_from_figma'):
+        assert by_id[keep_id]['is_technical'] is True, f"Expected kept for {keep_id}: {by_id[keep_id]}"
+        assert by_id[keep_id]['score'] >= 20
+        assert by_id[keep_id]['matched_repos']
+
+
+def test_non_tech_pm_vp_devrel_and_gmail_kyc_spam_rejected(tmp_path):
+    _create_dummy_repo(tmp_path, '100-python-automation-arsenal', 'Python AI automation CSV Excel')
+    _create_dummy_repo(tmp_path, 'bughunter-ai', 'Python cybersecurity web application security')
+    leads = [
+        {
+            'lead_id': 'pm_role',
+            'platform': 'remoteok',
+            'title': 'Product Manager',
+            'description': 'Partnerships and AI workflow CRMs with email chains.',
+        },
+        {
+            'lead_id': 'vp_role',
+            'platform': 'remoteok',
+            'title': 'Regional Vice President, Spanish-Speaking Latin America',
+            'description': 'Lead enterprise AEs and developer cloud sales strategy.',
+        },
+        {
+            'lead_id': 'devrel_role',
+            'platform': 'remoteok',
+            'title': 'Developer Relations',
+            'description': 'Create content for X and LinkedIn and community programs around AI.',
+        },
+        {
+            'lead_id': 'gmail_farm',
+            'platform': 'nafezly',
+            'title': 'مطلوب إنشاء حسابات Gmail كمية كبيرة',
+            'description': 'إنشاء 100 ايميل جيميل بسعر 50 جنيه للايميل.',
+        },
+        {
+            'lead_id': 'kyc_id_farm',
+            'platform': 'nafezly',
+            'title': 'مطلوب توثيق 10 حسابات تطبيق ببطاقة شخصية لعمر أكبر من 18 سنة',
+            'description': 'توثيق حسابات بالبطاقة الشخصية.',
+        },
+        {
+            'lead_id': 'real_appsec',
+            'platform': 'nafezly',
+            'title': 'مطلوب Application Security Engineer لإجراء Secure Source Code Review',
+            'description': 'فحص الكود المصدري واكتشاف الثغرات لتطبيق ويب باستخدام cybersecurity tools.',
+        },
+    ]
+
+    ranked = score_and_match_leads(leads, workspace_root=tmp_path)
+    by_id = {x['lead_id']: x for x in ranked}
+    for noise_id in ('pm_role', 'vp_role', 'devrel_role', 'gmail_farm', 'kyc_id_farm'):
+        assert by_id[noise_id]['is_technical'] is False, f"Expected rejected for {noise_id}: {by_id[noise_id]}"
+        assert by_id[noise_id]['score'] == 0
+        assert by_id[noise_id]['matched_repos'] == []
+
+    assert by_id['real_appsec']['is_technical'] is True
+    assert by_id['real_appsec']['score'] >= 40
+    assert 'bughunter-ai' in by_id['real_appsec']['matched_repos']
+
