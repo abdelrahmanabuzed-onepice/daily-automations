@@ -1157,7 +1157,7 @@ def test_cycle297_privacy_parens_ssrf_tabs_hub_port_and_security_1102_1100(
         }
         return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
 
-    monkeypatch.setattr(host_posture.os, "name", "nt")
+    monkeypatch.setattr(host_posture, "_is_windows_platform", lambda: True)
     monkeypatch.setattr(host_posture.subprocess, "run", _fake_ps_run)
     hp = host_posture.collect_host_posture(tmp_path)
     assert seen_ps and "Id=1102,1100" in seen_ps[0]
@@ -1417,7 +1417,7 @@ def test_cycle_399_apikey_redaction_and_resilience_guards(tmp_path: Path, monkey
     from daily_automations.r2_mastery import host_posture
 
     with monkeypatch.context() as mp:
-        mp.setattr(host_posture.os, "name", "nt")
+        mp.setattr(host_posture, "_is_windows_platform", lambda: True)
         mp.setattr(
             host_posture.subprocess,
             "run",
@@ -1551,7 +1551,13 @@ def test_cycle_444_hyphen_prose_cli_flags_cross_origin_redirects_fail_closed_and
         "https://example.com/feed",
         headers={"Authorization": "Bearer secretTok", "Cookie": "sid=abc", "Accept": "text/html"},
     )
-    redir_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://cdn.example.org/feed")
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            scrapers.socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+        )
+        redir_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://cdn.example.org/feed")
     assert redir_req is not None
     assert "Authorization" not in redir_req.headers
     assert "Cookie" not in redir_req.headers

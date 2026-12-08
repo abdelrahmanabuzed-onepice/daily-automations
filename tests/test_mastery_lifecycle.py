@@ -154,7 +154,7 @@ def test_host_posture_evaluates_firewall_uac_smbv1_and_redacts_ips(tmp_path):
         "events": [{"Id": 7000, "ProviderName": "Upstream 93.184.216.34 vs local 192.168.1.10"}],
     })
     with (
-        patch("daily_automations.r2_mastery.host_posture.os.name", "nt"),
+        patch("daily_automations.r2_mastery.host_posture._is_windows_platform", return_value=True),
         patch("daily_automations.r2_mastery.host_posture.subprocess.run") as mock_run,
     ):
         mock_run.return_value = subprocess.CompletedProcess(["powershell"], 0, stdout=fake_json, stderr="")

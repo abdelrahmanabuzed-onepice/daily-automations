@@ -130,6 +130,11 @@ def evaluate_host_posture_score(disk_info: Dict[str, Any], security_info: Dict[s
     }
 
 
+def _is_windows_platform() -> bool:
+    """Return True when running natively on Windows without mutating global os.name."""
+    return os.name == "nt"
+
+
 def collect_host_posture(workspace_root=None) -> Dict[str, Any]:
     """Collect read-only disk usage, Defender, Firewall, UAC, SMBv1, and redacted error events."""
     root = Path(workspace_root or Path.cwd())
@@ -148,7 +153,7 @@ def collect_host_posture(workspace_root=None) -> Dict[str, Any]:
     except OSError:
         result["disk"] = {"status": "unavailable"}
 
-    if os.name == "nt":
+    if _is_windows_platform():
         script = (
             "$ErrorActionPreference='Stop'; "
             "$d=Get-MpComputerStatus; "
