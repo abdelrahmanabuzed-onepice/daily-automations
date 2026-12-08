@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from daily_automations.core.config import AppConfig
-from daily_automations.core.ip_redactor import redact_data, redact_public_ips
+from daily_automations.core.ip_redactor import read_safe_text_file, redact_data, redact_public_ips
 
 CORE_TECH_KEYWORDS = {
     'python', 'automation', 'scraping', 'scraper', 'playwright', 'selenium',
@@ -216,8 +216,19 @@ def load_capability_catalog(workspace_root=None):
                 continue
             readme = repo / 'README.md'
             try:
-                evidence = readme.read_text(encoding='utf-8', errors='replace')[:50000] if readme.is_file() else ''
-            except OSError:
+                evidence = (
+                    read_safe_text_file(
+                        readme,
+                        max_bytes=256 * 1024,
+                        encoding='utf-8',
+                        errors='replace',
+                        truncate=True,
+                        label='README',
+                    )[:50000]
+                    if readme.is_file()
+                    else ''
+                )
+            except (OSError, ValueError):
                 evidence = ''
             catalog.append({'name': repo.name, 'keywords': sorted(_tokens(repo.name.replace('-', ' ') + ' ' + evidence))})
     return redact_data(catalog)
@@ -402,8 +413,7 @@ def format_top_tech_markdown(leads, limit=10):
 
 def export_top_tech_markdown(leads, output_path, limit=10):
     """Write IP-redacted Top 10 strictly technical opportunities Markdown to output_path."""
-    out_path = Path(output_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    from daily_automations.core.ip_redactor import atomic_write_text
+
     content = format_top_tech_markdown(leads, limit=limit)
-    out_path.write_text(content, encoding='utf-8')
-    return out_path
+    return atomic_write_text(output_path, content, encoding='utf-8')

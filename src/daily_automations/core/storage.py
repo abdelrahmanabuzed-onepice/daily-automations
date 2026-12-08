@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from daily_automations.core.ip_redactor import redact_data, redact_public_ips
+from daily_automations.core.ip_redactor import (
+    has_control_chars,
+    has_symlink_or_reparse_ancestor,
+    is_symlink_or_reparse,
+    redact_data,
+    redact_public_ips,
+)
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS leads (
@@ -124,7 +131,22 @@ class StateStore:
         self.db_path_str = str(db_path)
         self._is_memory = self.db_path_str == ":memory:"
         if not self._is_memory:
-            Path(self.db_path_str).parent.mkdir(parents=True, exist_ok=True)
+            if not self.db_path_str.strip() or has_control_chars(self.db_path_str):
+                raise ValueError("Invalid SQLite database path (empty or contains control characters)")
+            db_p = Path(self.db_path_str)
+            if (
+                is_symlink_or_reparse(db_p)
+                or is_symlink_or_reparse(db_p.parent)
+                or has_symlink_or_reparse_ancestor(db_p)
+            ):
+                raise ValueError(f"Unsafe symlink/reparse SQLite database path refused: {db_p}")
+            db_p.parent.mkdir(parents=True, exist_ok=True)
+            if (
+                is_symlink_or_reparse(db_p)
+                or is_symlink_or_reparse(db_p.parent)
+                or has_symlink_or_reparse_ancestor(db_p)
+            ):
+                raise ValueError(f"Unsafe symlink/reparse SQLite database path refused: {db_p}")
 
         self._lock = threading.RLock()
         self._closed = False
@@ -203,7 +225,15 @@ class StateStore:
             else lead_dict.get("matched_repos_json"),
             "[]",
         )
-        score = float(lead_dict.get("score") or 0.0)
+        raw_score = lead_dict.get("score")
+        score = 0.0
+        if raw_score is not None and not isinstance(raw_score, bool):
+            try:
+                cand_score = float(raw_score)
+                if math.isfinite(cand_score):
+                    score = cand_score
+            except (TypeError, ValueError):
+                score = 0.0
         pitch_ar = _scrub_str(lead_dict.get("pitch_ar") or "")
         pitch_en = _scrub_str(lead_dict.get("pitch_en") or "")
         pitch_draft = _scrub_str(

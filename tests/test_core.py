@@ -42,6 +42,7 @@ from daily_automations.core.ip_redactor import (
     REDACTION_TOKEN,
     RedactingLogFilter,
     is_public_ip,
+    is_symlink_or_reparse,
     redact_data,
     redact_public_ips,
 )
@@ -1049,4 +1050,629 @@ def test_ip_redactor_win_user_paths_and_hub_security_headers(tmp_path: Path) -> 
         srv.shutdown()
         srv.server_close()
         t.join(timeout=2.0)
+
+
+def test_cycle276_ssrf_alt_ipv4_bom_feeds_json_privacy_safe_url_and_host_posture():
+    from daily_automations.core.delivery import _safe_url
+    from daily_automations.r1_radar.scrapers import (
+        _is_ssrf_blocked_url,
+        parse_remoteok_json,
+        parse_rss_xml,
+        parse_wuzzuf_json,
+    )
+    from daily_automations.r2_mastery.host_posture import evaluate_host_posture_score
+
+    # 1. Alternative IPv4 IMDS/unspecified/multicast SSRF & out-of-range port bounds
+    for bad_url in (
+        "http://0xa9fea9fe/latest/meta-data",
+        "http://2852039166/latest/meta-data",
+        "http://0251.0376.0251.0376/",
+        "http://0x00000000/",
+        "http://0xe0000001/",
+        "http://127.0.0.1:99999/feed",
+        "http://127.0.0.1:0/feed",
+    ):
+        assert _is_ssrf_blocked_url(bad_url) is not None
+
+    # _safe_url rejects invalid ports cleanly
+    assert _safe_url("https://example.com:99999/job") == "#"
+    assert _safe_url("https://example.com/job").startswith("https://")
+
+    # 2. UTF-8 BOM stripped in RSS XML, Wuzzuf JSON, RemoteOK JSON parsers
+    bom_rss = "\ufeff<?xml version='1.0'?><rss><channel><item><title>Python Engineer</title><link>/remote-jobs/1</link><description>FastAPI API</description></item></channel></rss>"
+    assert len(parse_rss_xml(bom_rss)) == 1
+    bom_wuzzuf = '\ufeff{"data":[{"attributes":{"title":"Backend Dev","uri":"jobs/p/123","description":"Python"}}]}'
+    assert len(parse_wuzzuf_json(bom_wuzzuf)) == 1
+    bom_remoteok = '\ufeff[{"position":"DevSecOps","url":"https://remoteok.com/1","description":"Security"}]'
+    assert len(parse_remoteok_json(bom_remoteok)) == 1
+
+    # 3. Privacy scrubber catches hf_ underscores, dotted SG., JSON brace boundaries, and keeps idempotency
+    raw_json = json.dumps(
+        {
+            "win": r"C:\Users\abdelrahman\notes.txt",
+            "nix": "/home/abdelrahman/logs",
+            "hf": "hf_abc_1234567890",
+            "sg": "SG.PrefixToken123456.s4",
+            "peer": "8.8.8.8",
+        }
+    )
+    once = redact_public_ips(raw_json)
+    assert redact_public_ips(once) == once
+    parsed = json.loads(once)
+    assert parsed["win"] == r"C:\Users\[REDACTED-USER]\notes.txt"
+    assert parsed["nix"] == "/home/[REDACTED-USER]/logs"
+    assert parsed["hf"] == CREDENTIAL_TOKEN
+    assert parsed["sg"] == CREDENTIAL_TOKEN
+    assert parsed["peer"] == REDACTION_TOKEN
+
+    # 4. host_posture handles non-finite free_pct without emitting bogus NaN warnings
+    hp = evaluate_host_posture_score({"free_pct": float("nan")}, {"defender": {"enabled": True, "realtime": True}})
+    assert hp["score"] == 100
+
+
+
+def test_cycle297_privacy_parens_ssrf_tabs_hub_port_and_security_1102_1100(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from daily_automations.core.delivery import _safe_url, create_hub_server
+    from daily_automations.r1_radar.scrapers import _is_ssrf_blocked_url, fetch_page, scrape_all
+    from daily_automations.r2_mastery import host_posture
+
+    # 1. Privacy ')' boundaries + 8-char 2-part SG. masking & idempotency
+    raw = r"(C:\Users\abdelrahman\notes.txt) (/home/abdelrahman/logs) (token=secVal999) SG.abcdefgh.ijkl"
+    once = redact_public_ips(raw)
+    assert redact_public_ips(once) == once
+    assert r"(C:\Users\[REDACTED-USER]\notes.txt)" in once
+    assert "(/home/[REDACTED-USER]/logs)" in once
+    assert f"(token={CREDENTIAL_TOKEN})" in once
+    assert "SG.abcdefgh.ijkl" not in once
+
+    # 2. Tab / %09 SSRF blocking + scrape_all NaN/bool/None timeout resilience
+    assert _is_ssrf_blocked_url("https://example.com\t/path") == "invalid_control_chars"
+    assert _is_ssrf_blocked_url("https://example.com/%09path") == "invalid_control_chars"
+    assert fetch_page("https://example.com", timeout=True, no_network=True)["status"] == "offline"
+    assert scrape_all(no_network=True, timeout=float("nan")) == []
+    assert scrape_all(no_network=True, timeout=None) == []
+
+    # 3. _safe_url tab/%09 blocking & create_hub_server port bool/range validation
+    assert _safe_url("https://example.com/\tfoo") == "#"
+    assert _safe_url("mailto:user@example.com%09") == "#"
+    for bad_port in (True, False, -1, 70000):
+        with pytest.raises(ValueError):
+            create_hub_server(tmp_path / "hub", port=bad_port)  # type: ignore[arg-type]
+
+    # 4. host_posture queries Security 1102/1100 anti-forensics events alongside System 104
+    seen_ps: list[str] = []
+
+    def _fake_ps_run(cmd, **_kwargs):
+        seen_ps.append(cmd[-1])
+        payload = {
+            "defender": {"enabled": True, "realtime": True},
+            "firewall_all_active": True,
+            "uac_enabled": True,
+            "smbv1_disabled": True,
+            "events": [],
+            "anti_forensics_events": [{"Id": 1102, "ProviderName": "Microsoft-Windows-Eventlog"}],
+        }
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.setattr(host_posture.os, "name", "nt")
+    monkeypatch.setattr(host_posture.subprocess, "run", _fake_ps_run)
+    hp = host_posture.collect_host_posture(tmp_path)
+    assert seen_ps and "Id=1102,1100" in seen_ps[0]
+    assert hp["posture_summary"]["score"] <= 80
+
+
+def test_cycle329_secret_keys_symlink_reparse_atomic_writes_env_store_hub_and_xml_dtd_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from daily_automations.core import delivery, env_loader, ip_redactor, pipeline
+    from daily_automations.r1_radar import matcher, scrapers
+
+    # 1. Extended underscore secret keys & atomic_write_text safety
+    scrubbed = redact_public_ips("x_auth_token=tok112233 db_password=pw445566 x_api_key=k778899")
+    assert "tok112233" not in scrubbed and "pw445566" not in scrubbed and "k778899" not in scrubbed
+
+    with pytest.raises(ValueError, match="control characters"):
+        ip_redactor.atomic_write_text(tmp_path / "bad\x00.txt", "x")
+    clean_file = ip_redactor.atomic_write_text(tmp_path / "ok" / "note.txt", "ok")
+    assert clean_file.read_text(encoding="utf-8") == "ok"
+    assert not list((tmp_path / "ok").glob(".da_*.tmp"))
+
+    # 2. Symlink / NTFS reparse / size checks in env_loader & StateStore
+    sym_env = tmp_path / "sym.env"
+    sym_env.write_text("SECRET=123\n", encoding="utf-8")
+    real_islink = os.path.islink
+    monkeypatch.setattr("os.path.islink", lambda p: Path(p) == sym_env or real_islink(p))
+    with pytest.raises(ValueError, match="symlink/reparse"):
+        env_loader.load_env(sym_env)
+    with pytest.raises(ValueError, match="symlink/reparse"):
+        StateStore(sym_env)
+    monkeypatch.undo()
+
+    big_env = tmp_path / "big.env"
+    big_env.write_text("KEY=1\n", encoding="utf-8")
+    orig_stat = Path.stat
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda self_p: SimpleNamespace(st_mode=0o100644, st_size=env_loader._MAX_ENV_BYTES + 1)
+        if self_p == big_env
+        else orig_stat(self_p),
+    )
+    with pytest.raises(ValueError, match="maximum allowed size"):
+        env_loader.load_env(big_env)
+    monkeypatch.undo()
+
+    with pytest.raises(ValueError, match="control characters"):
+        StateStore(tmp_path / "bad\x01.db")
+
+    real_lstat = os.lstat
+    rep_db = tmp_path / "reparse.db"
+    monkeypatch.setattr(
+        "os.lstat",
+        lambda p: SimpleNamespace(st_mode=0, st_file_attributes=0x400, st_reparse_tag=0xA0000003)
+        if Path(p) == rep_db
+        else real_lstat(p),
+    )
+    with pytest.raises(ValueError, match="symlink/reparse"):
+        StateStore(rep_db)
+    monkeypatch.undo()
+
+    # 3. StateStore lead score NaN/bool resilience
+    with StateStore(tmp_path / "scores.db") as st:
+        assert st.upsert_lead({"platform": "mostaql", "title": "Bool Score", "url": "https://example.com/1", "score": True}) is True
+        assert st.upsert_lead({"platform": "mostaql", "title": "NaN Score", "url": "https://example.com/2", "score": float("nan")}) is True
+        rows = st.list_recent_leads()
+        assert all(r["score"] == 0.0 for r in rows)
+
+    # 4. Hub server blocks symlinked file GET with HTTP 403 & rejects control-char host
+    with pytest.raises(ValueError, match="Invalid hub bind host"):
+        delivery.create_hub_server(tmp_path / "hub2", host="127.0.0.1\n", port=0)
+
+    hub_dir = tmp_path / "hub_live"
+    hub_dir.mkdir()
+    render_mobile_hub(None, None, hub_dir / "daily_hub.html")
+    assert not list(hub_dir.glob(".da_*.tmp"))
+    leak_file = hub_dir / "secret_sym.txt"
+    leak_file.write_text("do not serve", encoding="utf-8")
+
+    srv = create_hub_server(hub_dir, host="127.0.0.1", port=0)
+    srv_thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    srv_thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        with urllib.request.urlopen(f"{base_url}/", timeout=3.0) as ok_resp:
+            assert ok_resp.status == 200
+        monkeypatch.setattr("os.path.islink", lambda p: Path(p).name == "secret_sym.txt" or real_islink(p))
+        with pytest.raises(urllib.error.HTTPError) as http_err:
+            urllib.request.urlopen(f"{base_url}/secret_sym.txt", timeout=3.0)
+        try:
+            assert http_err.value.code == 403
+        finally:
+            http_err.value.close()
+        monkeypatch.undo()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        srv_thread.join(timeout=2.0)
+
+    # 5. pipeline / matcher / scrapers guards
+    with pytest.raises(ValueError, match="workspace root"):
+        pipeline.cli_config(["--workspace-root", "bad\x01dir"], "desc")
+    top_md = matcher.export_top_tech_markdown([], tmp_path / "top" / "r1_top_tech.md")
+    assert top_md.is_file() and not list(top_md.parent.glob(".da_*.tmp"))
+    assert scrapers._is_ssrf_blocked_url(None) == "unsupported_scheme"  # type: ignore[arg-type]
+    assert scrapers.parse_rss_xml("<!  ELEMENT foo ANY><rss><channel><item><title>T</title><link>/x</link></item></channel></rss>") == []
+
+
+def test_cycle355_nonnumeric_port_extended_secrets_and_ancestor_junction_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import stat
+    from daily_automations.core import ip_redactor
+
+    # 1. http.client nonnumeric port userinfo & extended secrets/pwd + idempotency
+    raw = (
+        "InvalidURL: nonnumeric port: 'alice:SuperPass99@8.8.8.8' "
+        "proxy_password=pSecret1 smtp_pass=sSecret2 pwd=p3 "
+        "session_token=sess4 id_token=idt5 csrf_token=csrf6 x-csrf-token=xc7"
+    )
+    once = redact_public_ips(raw)
+    for leaked in ("alice", "SuperPass99", "8.8.8.8", "pSecret1", "sSecret2", "p3", "sess4", "idt5", "csrf6", "xc7"):
+        assert leaked not in once
+    assert CREDENTIAL_TOKEN in once
+    assert REDACTION_TOKEN in once
+    assert redact_public_ips(once) == once
+
+    # 2. Ancestor NTFS junction guard across atomic_write_text, StateStore, env_loader, render_mobile_hub, & Hub GET
+    parent_dir = tmp_path / "parent_dir"
+    nested_dir = parent_dir / "nested"
+    nested_dir.mkdir(parents=True)
+    env_file = nested_dir / ".env"
+    env_file.write_text("GMAIL_USER=test@example.com\n", encoding="utf-8")
+    db_file = nested_dir / "sub" / "state.sqlite"
+    hub_out = nested_dir / "out" / "daily_hub.html"
+    assert ip_redactor.has_symlink_or_reparse_ancestor(db_file) is False
+
+    real_lstat = os.lstat
+
+    def _onedrive_lstat(path_arg, *args, **kwargs):
+        if os.fspath(path_arg) == str(parent_dir):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0x400, st_reparse_tag=0x9000101A)
+        return real_lstat(path_arg, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "lstat", _onedrive_lstat)
+        assert ip_redactor.is_symlink_or_reparse(parent_dir) is False
+        assert ip_redactor.has_symlink_or_reparse_ancestor(db_file) is False
+
+    def _junction_parent_lstat(path_arg, *args, **kwargs):
+        if os.fspath(path_arg) == str(parent_dir):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0x400, st_reparse_tag=0xA0000003)
+        return real_lstat(path_arg, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "lstat", _junction_parent_lstat)
+        assert ip_redactor.has_symlink_or_reparse_ancestor(hub_out) is True
+        with pytest.raises(ValueError, match="Unsafe symlink/reparse"):
+            ip_redactor.atomic_write_text(hub_out, "<h1>blocked</h1>")
+        with pytest.raises(ValueError, match="Unsafe symlink/reparse"):
+            StateStore(db_file)
+        with pytest.raises(ValueError, match="Unsafe symlink/reparse"):
+            load_env(env_file)
+        with pytest.raises(ValueError, match="Unsafe symlink/reparse"):
+            render_mobile_hub(None, None, hub_out)
+        assert not hub_out.parent.exists()
+
+    # 3. _ScrubbedHubHandler refuses GET with HTTP 403 when ancestor is flagged as reparse point
+    srv_dir = tmp_path / "srv_hub"
+    srv_dir.mkdir()
+    render_mobile_hub(None, None, srv_dir / "daily_hub.html")
+    srv = create_hub_server(srv_dir, host="127.0.0.1", port=0)
+    srv_thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    srv_thread.start()
+    try:
+        from daily_automations.core import delivery as core_delivery
+
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        with monkeypatch.context() as mp:
+            mp.setattr(core_delivery, "has_symlink_or_reparse_ancestor", lambda _p: True)
+            with pytest.raises(urllib.error.HTTPError) as http_err:
+                urllib.request.urlopen(f"{base_url}/", timeout=3.0)
+            try:
+                assert http_err.value.code == 403
+            finally:
+                http_err.value.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        srv_thread.join(timeout=2.0)
+
+
+def test_cycle_399_apikey_redaction_and_resilience_guards(tmp_path: Path, monkeypatch) -> None:
+    # 1. ApiKey / Api-Key authorization schemes & tilde tokens are scrubbed cleanly
+    raw_headers = (
+        "Authorization: ApiKey Secret~Key_987654321 "
+        "Proxy-Authorization: Api-Key Proxy~Secret_123456 "
+        "standalone ApiKey myKey~Alpha12345"
+    )
+    scrubbed = redact_public_ips(raw_headers)
+    assert "Secret~Key_987654321" not in scrubbed
+    assert "Proxy~Secret_123456" not in scrubbed
+    assert "myKey~Alpha12345" not in scrubbed
+    assert scrubbed.count(CREDENTIAL_TOKEN) == 3
+
+    # 2. is_symlink_or_reparse tolerates stat objects lacking st_mode
+    probe_file = tmp_path / "probe.txt"
+    probe_file.write_text("ok", encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr("os.path.islink", lambda _p: False)
+        mp.setattr("os.lstat", lambda _p: SimpleNamespace(st_file_attributes=0))
+        assert is_symlink_or_reparse(probe_file) is False
+        mp.setattr(
+            "os.lstat",
+            lambda _p: SimpleNamespace(st_file_attributes=0x400, st_reparse_tag=0xA000000C),
+        )
+        assert is_symlink_or_reparse(probe_file) is True
+
+    # 3. send_gmail_digest scrubs CRLF from gmail_user before assigning MIME headers
+    cfg = SimpleNamespace(
+        gmail_user="user@example.com\r\nBcc: evil@example.com",
+        gmail_app_pass="",
+        gmail_smtp_port=465,
+    )
+    digest = send_gmail_digest(cfg, "Daily Subject", "<p>hi</p>", "hi", dry_run=True)  # type: ignore[arg-type]
+    assert digest["status"] == "dry_run"
+    assert "\r" not in digest["to"] and "\n" not in digest["to"]
+
+    # 4. parse_remoteok_json handles scalar/string tags and non-positive limit safely
+    from daily_automations.r1_radar.scrapers import parse_remoteok_json
+
+    payload = json.dumps([
+        {
+            "position": "Python Dev",
+            "url": "/jobs/python-dev",
+            "tags": "python",
+            "description": "Build CLI",
+        },
+        {
+            "position": "Go Dev",
+            "url": "/jobs/go-dev",
+            "tags": 42,
+            "description": "Build API",
+        },
+    ])
+    parsed_rows = parse_remoteok_json(payload)
+    assert len(parsed_rows) == 2
+    assert parsed_rows[0]["description"].startswith("python Build CLI")
+    assert parsed_rows[1]["description"].startswith("Build API")
+    assert parse_remoteok_json(payload, limit=0) == []
+
+    # 5. collect_host_posture falls back safely if security JSON is valid non-dict JSON (e.g. null)
+    from daily_automations.r2_mastery import host_posture
+
+    with monkeypatch.context() as mp:
+        mp.setattr(host_posture.os, "name", "nt")
+        mp.setattr(
+            host_posture.subprocess,
+            "run",
+            lambda *a, **kw: SimpleNamespace(returncode=0, stdout="null", stderr=""),
+        )
+        posture = host_posture.collect_host_posture()
+    assert posture["security"]["status"] == "unavailable"
+    assert isinstance(posture["posture_summary"], dict)
+
+
+def test_cycle_423_bearer_before_kv_apikey_order_atomic_toctou_and_bounded_reads(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Verify Bearer-before-KV secret ordering fix, (?<!-) ApiKey/Api-Key separation, atomic ancestor TOCTOU, and S_ISREG/bounded reads."""
+    import stat as py_stat
+    from types import SimpleNamespace
+    import pytest
+    from daily_automations.core import env_loader, ip_redactor, pipeline, scheduler
+
+    # 1. token=ApiKey / token=Bearer must NOT leak suffix token because _BEARER_RE runs before _SECRET_KV_RE
+    raw = (
+        "token=ApiKey Secret~Key_1234 "
+        "secret=Bearer MyBearer~Tok99 "
+        "--api-key=cliSecret99 "
+        "standalone Api-Key Proxy~Secret_1234 "
+        "note=the apikey is missing"
+    )
+    scrubbed = redact_public_ips(raw)
+    assert redact_public_ips(scrubbed) == scrubbed
+    for leak in ("Secret~Key_1234", "MyBearer~Tok99", "cliSecret99", "Proxy~Secret_1234"):
+        assert leak not in scrubbed
+    assert f"token=ApiKey {CREDENTIAL_TOKEN}" in scrubbed
+    assert f"secret=Bearer {CREDENTIAL_TOKEN}" in scrubbed
+    assert f"--api-key={CREDENTIAL_TOKEN}" in scrubbed
+    assert "the apikey is missing" in scrubbed
+
+    # 2. atomic_write_text catches pre-os.replace ancestor TOCTOU swap
+    out_file = tmp_path / "toctou.txt"
+    calls = {"n": 0}
+    real_has_anc = ip_redactor.has_symlink_or_reparse_ancestor
+
+    def _toctou_anc(p):
+        calls["n"] += 1
+        if str(p).endswith("toctou.txt") and calls["n"] >= 3:
+            return True
+        return real_has_anc(p)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ip_redactor, "has_symlink_or_reparse_ancestor", _toctou_anc)
+        with pytest.raises(ValueError, match="symlink/reparse"):
+            ip_redactor.atomic_write_text(out_file, "ok")
+    assert not out_file.exists()
+
+    # 3. read_safe_text_file FIFO, TOCTOU size growth, truncate=True, and caller integration
+    sample = tmp_path / "sample.json"
+    sample.write_text('{"ok": true}', encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr(ip_redactor.os, "fstat", lambda _fd: SimpleNamespace(st_mode=py_stat.S_IFIFO | 0o600))
+        with pytest.raises(ValueError, match="regular file"):
+            ip_redactor.read_safe_text_file(sample)
+
+    real_open = open
+
+    class _GrowingFile:
+        def fileno(self) -> int:
+            return -1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int = -1) -> bytes:
+            return b"x" * 200
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ip_redactor.os, "fstat", lambda _fd: SimpleNamespace(st_mode=py_stat.S_IFREG | 0o644))
+        mp.setattr("builtins.open", lambda *a, **k: _GrowingFile() if str(a[0]) == str(sample) else real_open(*a, **k))
+        with pytest.raises(ValueError, match="maximum allowed size"):
+            ip_redactor.read_safe_text_file(sample, max_bytes=64)
+        truncated = ip_redactor.read_safe_text_file(sample, max_bytes=64, truncate=True)
+        assert len(truncated) == 64
+
+    # 4. pipeline.cli_config ancestor guard + read_snapshot & scheduler bounded reads
+    nested_root = tmp_path / "sym_anc" / "ws"
+    nested_root.mkdir(parents=True)
+    with monkeypatch.context() as mp:
+        mp.setattr(pipeline, "has_symlink_or_reparse_ancestor", lambda p: "sym_anc" in str(p))
+        with pytest.raises(ValueError, match="Unsafe"):
+            pipeline.cli_config(["--workspace-root", str(nested_root)], "test")
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("KEY=val\n", encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr(ip_redactor, "is_symlink_or_reparse", lambda p: str(p) == str(sample))
+        assert pipeline.read_snapshot(sample) is None
+        sidecar_res = scheduler.verify_1700_sidecar_intact(sample)
+        assert sidecar_res["intact"] is False
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ip_redactor.os, "fstat", lambda _fd: SimpleNamespace(st_mode=py_stat.S_IFIFO | 0o600))
+        with pytest.raises(ValueError, match="regular file"):
+            env_loader.load_env(env_file)
+
+
+def test_cycle_444_hyphen_prose_cli_flags_cross_origin_redirects_fail_closed_and_toctou(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Verify hyphenated prose preservation, single/double CLI flag scrubbing, cross-origin redirect header stripping, fail-closed lstat, and lstat/fstat TOCTOU inode parity."""
+    import stat as py_stat
+    from types import SimpleNamespace
+    from urllib.request import Request
+    import pytest
+    from daily_automations.core import ip_redactor
+    from daily_automations.r1_radar import scrapers
+
+    sample = (
+        "prose: non-bearer header, non-basic item, non-token value, non-api-key header, non-secret value | "
+        "-api-key cliTok1 -token=cliTok2 --secret cliTok3 token=ApiKey Secret~Auth99"
+    )
+    once = redact_public_ips(sample)
+    assert once == redact_public_ips(once)
+    for kept in ("non-bearer header", "non-basic item", "non-token value", "non-api-key header", "non-secret value", f"token=ApiKey {CREDENTIAL_TOKEN}"):
+        assert kept in once
+    for leak in ("cliTok1", "cliTok2", "cliTok3", "Secret~Auth99"):
+        assert leak not in once
+
+    handler = scrapers._SafeRedirectHandler()
+    orig_req = Request(
+        "https://example.com/feed",
+        headers={"Authorization": "Bearer secretTok", "Cookie": "sid=abc", "Accept": "text/html"},
+    )
+    redir_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://cdn.example.org/feed")
+    assert redir_req is not None
+    assert "Authorization" not in redir_req.headers
+    assert "Cookie" not in redir_req.headers
+    assert redir_req.headers.get("Accept") == "text/html"
+
+    assert ip_redactor.is_symlink_or_reparse(None) is True  # type: ignore[arg-type]
+    assert ip_redactor.is_symlink_or_reparse("   ") is True
+    assert ip_redactor.is_symlink_or_reparse("bad\x00path") is True
+    assert ip_redactor.is_symlink_or_reparse(tmp_path / "missing_file.txt") is False
+
+    good_file = tmp_path / "data.txt"
+    good_file.write_text("ok", encoding="utf-8")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ip_redactor.os, "lstat", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
+        assert ip_redactor.is_symlink_or_reparse(good_file) is True
+
+    reg_stub = SimpleNamespace(st_mode=py_stat.S_IFREG | 0o644, st_file_attributes=0, st_ino=101, st_dev=1, st_size=2)
+    with monkeypatch.context() as mp:
+        mp.setattr(ip_redactor, "is_symlink_or_reparse", lambda _p: False)
+        mp.setattr(ip_redactor, "has_symlink_or_reparse_ancestor", lambda _p: False)
+        mp.setattr(ip_redactor.os, "lstat", lambda _p: reg_stub)
+        mp.setattr(ip_redactor.os, "fstat", lambda _fd: SimpleNamespace(st_mode=py_stat.S_IFREG | 0o644, st_ino=999, st_dev=1, st_size=2))
+        with pytest.raises(ValueError, match="concurrently"):
+            ip_redactor.read_safe_text_file(good_file)
+
+
+def test_cycle_478_hyphen_prose_kv_and_defender_behavior_ioav_posture() -> None:
+    """Verify basic check-up/non-secret=keepme preservation, compound/Bearer redaction, and Defender Behavior/IOAV scoring."""
+    from daily_automations.r2_mastery import host_posture
+
+    sample = (
+        "non-secret=keepme non-token=safe non-password=keep non-auth=keep "
+        "basic check-up complete token pre-flight passed api-key read-only mode "
+        "node[foo-Bearer tokNode88] Basic Secret-Auth99 Api-Key ab_cd12 "
+        "app-token=\"HyphenTok88\" helper-8.8.8.8-token=secretVal99.cmd secret=RealPass12"
+    )
+    once = redact_public_ips(sample)
+    assert once == redact_public_ips(once)
+    for kept in (
+        "non-secret=keepme",
+        "non-token=safe",
+        "non-password=keep",
+        "non-auth=keep",
+        "basic check-up complete",
+        "token pre-flight passed",
+        "api-key read-only mode",
+    ):
+        assert kept in once
+    for leak in ("tokNode88", "Secret-Auth99", "ab_cd12", "HyphenTok88", "secretVal99", "RealPass12", "8.8.8.8"):
+        assert leak not in once
+    assert f"node[foo-Bearer {CREDENTIAL_TOKEN}]" in once
+    assert f"app-token={CREDENTIAL_TOKEN}" in once
+    assert f"helper-{REDACTION_TOKEN}-token={CREDENTIAL_TOKEN}" in once
+    assert f"secret={CREDENTIAL_TOKEN}" in once
+
+    base_ok = host_posture.evaluate_host_posture_score(
+        {"free_pct": 50.0},
+        {"defender": {"enabled": True, "realtime": True}, "firewall_all_active": True, "uac_enabled": True, "smbv1_disabled": True},
+    )
+    assert base_ok["score"] == 100
+    assert base_ok["grade"] == "A"
+
+    degraded = host_posture.evaluate_host_posture_score(
+        {"free_pct": 50.0},
+        {
+            "defender": {"enabled": True, "realtime": True, "behavior_enabled": False, "ioav_enabled": False},
+            "firewall_all_active": True,
+            "uac_enabled": True,
+            "smbv1_disabled": True,
+        },
+    )
+    assert degraded["score"] == 80
+    assert degraded["grade"] == "B"
+    assert any("Behavior Monitoring" in w for w in degraded["warnings"])
+    assert any("IOAV" in w for w in degraded["warnings"])
+
+
+def test_cycle_511_namespaced_rss_atom_feeds_and_defender_signature_age_posture() -> None:
+    """Verify prefixed/namespaced RSS & Atom feed parsing with href links and Defender signature staleness scoring."""
+    from daily_automations.r1_radar import scrapers
+    from daily_automations.r2_mastery import host_posture
+
+    atom_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        "<atom:feed xmlns:atom='http://www.w3.org/2005/Atom'>"
+        "<atom:entry>"
+        "<atom:title>Python Security Automation Engineer</atom:title>"
+        "<atom:link href='https://jobs.example.com/atom/101'/>"
+        "<atom:summary>Build &lt;b&gt;FastAPI&lt;/b&gt; tooling from 8.8.8.8 safely.</atom:summary>"
+        "</atom:entry>"
+        "</atom:feed>"
+    )
+    atom_leads = scrapers.parse_rss_xml(atom_xml, platform="atomboard", base_url="https://jobs.example.com")
+    assert len(atom_leads) == 1
+    assert atom_leads[0]["url"] == "https://jobs.example.com/atom/101"
+    assert REDACTION_TOKEN in atom_leads[0]["description"]
+    assert "8.8.8.8" not in atom_leads[0]["description"]
+
+    ns_rss = (
+        '<rss version="2.0" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        "<channel><item><title>Backend Scraper</title><link>/jobs/42</link>"
+        "<description>Async scraper</description><dc:creator>Ops</dc:creator></item></channel></rss>"
+    )
+    rss_leads = scrapers.parse_rss_xml(ns_rss, platform="wwr", base_url="https://weworkremotely.com")
+    assert len(rss_leads) == 1 and rss_leads[0]["url"] == "https://weworkremotely.com/jobs/42"
+    assert scrapers.parse_rss_xml("<rss>\x00</rss>") == []
+
+    stale = host_posture.evaluate_host_posture_score(
+        {"free_pct": 50.0},
+        {
+            "defender": {"enabled": True, "realtime": True, "signature_age_days": 14},
+            "firewall_all_active": True,
+            "uac_enabled": True,
+            "smbv1_disabled": True,
+        },
+    )
+    assert stale["score"] == 90
+    assert any("signatures are stale (14 days old)" in w for w in stale["warnings"])
+    assert any("Update-MpSignature" in r for r in stale["recommendations"])
+
+
+
 

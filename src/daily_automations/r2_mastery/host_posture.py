@@ -1,5 +1,6 @@
 """Read-only disk, Defender, Firewall, UAC, SMBv1 and recent system error posture auditor."""
 import json
+import math
 import os
 import re
 import shutil
@@ -17,7 +18,7 @@ def evaluate_host_posture_score(disk_info: Dict[str, Any], security_info: Dict[s
     recommendations: List[str] = []
 
     free_pct = disk_info.get("free_pct")
-    if isinstance(free_pct, (int, float)) and not isinstance(free_pct, bool):
+    if isinstance(free_pct, (int, float)) and not isinstance(free_pct, bool) and math.isfinite(float(free_pct)):
         if free_pct < 5.0:
             score -= 25
             warnings.append(f"Critically low free disk space ({free_pct}%)")
@@ -42,6 +43,25 @@ def evaluate_host_posture_score(disk_info: Dict[str, Any], security_info: Dict[s
                 score -= 25
                 warnings.append("Defender Real-Time Protection disabled or unknown")
                 recommendations.append("Enable Windows Defender Real-Time Protection in Windows Security.")
+            if "behavior_enabled" in defender and defender.get("behavior_enabled") is not True:
+                score -= 10
+                warnings.append("Defender Behavior Monitoring is disabled or unknown")
+                recommendations.append("Enable Windows Defender Behavior Monitoring (DisableBehaviorMonitoring=0).")
+            if "ioav_enabled" in defender and defender.get("ioav_enabled") is not True:
+                score -= 10
+                warnings.append("Defender IOAV attachment scanning is disabled or unknown")
+                recommendations.append("Enable Windows Defender IOAV scanning for downloaded files (DisableIOAVProtection=0).")
+            sig_age = defender.get("signature_age_days")
+            if (
+                "signature_age_days" in defender
+                and not isinstance(sig_age, bool)
+                and isinstance(sig_age, (int, float))
+                and math.isfinite(float(sig_age))
+                and float(sig_age) > 7.0
+            ):
+                score -= 10
+                warnings.append(f"Windows Defender signatures are stale ({int(sig_age)} days old)")
+                recommendations.append("Run Update-MpSignature immediately to refresh Defender threat definitions.")
 
         if "firewall_all_active" in security_info and security_info.get("firewall_all_active") is not True:
             score -= 15
@@ -87,8 +107,8 @@ def evaluate_host_posture_score(disk_info: Dict[str, Any], security_info: Dict[s
         tamper_events = security_info.get("anti_forensics_events") or []
         if isinstance(tamper_events, list) and tamper_events:
             score -= 20
-            warnings.append(f"Critical anti-forensics log tampering events detected ({len(tamper_events)})")
-            recommendations.append("Investigate Windows Event ID 104/1102 log-clearing signals immediately.")
+            warnings.append(f"Critical anti-forensics or Defender tamper events detected ({len(tamper_events)})")
+            recommendations.append("Investigate Windows Event ID 104/1102 log-clearing or Defender 5010/5012/1117 signals immediately.")
 
     score = max(0, min(100, score))
     if score >= 90:
@@ -145,8 +165,12 @@ def collect_host_posture(workspace_root=None) -> Dict[str, Any]:
             "$psLog=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging' -Name EnableScriptBlockLogging -ErrorAction SilentlyContinue); "
             "$psOn=if ($null -ne $psLog -and $null -ne $psLog.EnableScriptBlockLogging) { [bool]($psLog.EnableScriptBlockLogging -eq 1) } else { $null }; "
             "$e=@(Get-WinEvent -FilterHashtable @{LogName='System';Level=2;StartTime=(Get-Date).AddDays(-1)} -MaxEvents 10 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
-            "$af=@(Get-WinEvent -FilterHashtable @{LogName='System';Id=104;StartTime=(Get-Date).AddDays(-7)} -MaxEvents 5 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
-            "@{defender=@{enabled=[bool]$d.AntivirusEnabled;realtime=[bool]$d.RealTimeProtectionEnabled};"
+            "$afSys=@(Get-WinEvent -FilterHashtable @{LogName='System';Id=104;StartTime=(Get-Date).AddDays(-7)} -MaxEvents 5 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
+            "$afSec=@(Get-WinEvent -FilterHashtable @{LogName='Security';Id=1102,1100;StartTime=(Get-Date).AddDays(-7)} -MaxEvents 5 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
+            "$afDef=@(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational';Id=1117,1118,1119,5004,5007,5010,5012;StartTime=(Get-Date).AddDays(-7)} -MaxEvents 5 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName); "
+            "$af=@($afSys + $afSec + $afDef); "
+            "@{defender=@{enabled=[bool]$d.AntivirusEnabled;realtime=[bool]$d.RealTimeProtectionEnabled;"
+            "behavior_enabled=[bool]$d.BehaviorMonitorEnabled;ioav_enabled=[bool]$d.IoavProtectionEnabled;signature_age_days=$d.AntivirusSignatureAge};"
             "firewall_all_active=[bool]$fwOk;uac_enabled=[bool]$uac;smbv1_disabled=[bool]$smbSafe;"
             "lsa_ppl_enabled=$lsaPpl;wdigest_cleartext_enabled=$wdOn;tamper_protection_enabled=$tp;"
             "script_block_logging_enabled=$psOn;events=$e;anti_forensics_events=$af}"
@@ -166,7 +190,11 @@ def collect_host_posture(workspace_root=None) -> Dict[str, Any]:
             )
             if p.returncode == 0:
                 try:
-                    result["security"] = json.loads(clean)
+                    parsed_security = json.loads(clean.lstrip("\ufeff"))
+                    if isinstance(parsed_security, dict):
+                        result["security"] = parsed_security
+                    else:
+                        result["security"] = {"status": "unavailable", "detail": clean[:2000]}
                 except ValueError:
                     result["security"] = {"status": "unavailable", "detail": clean[:2000]}
         except (OSError, subprocess.TimeoutExpired) as exc:

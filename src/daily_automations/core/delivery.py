@@ -7,6 +7,7 @@ import email
 import hashlib
 import html
 import imaplib
+import ipaddress
 import logging
 import re
 import smtplib
@@ -21,11 +22,15 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlsplit
 
 from daily_automations.core.config import AppConfig
 from daily_automations.core.ip_redactor import (
     CREDENTIAL_TOKEN,
+    atomic_write_text,
+    has_control_chars,
+    has_symlink_or_reparse_ancestor,
+    is_symlink_or_reparse,
     redact_data,
     redact_public_ips,
 )
@@ -57,12 +62,19 @@ def _esc(value: Any) -> str:
 def _safe_url(url: Any) -> str:
     raw_orig = str(url or "").strip()
     low = raw_orig.lower()
-    if not raw_orig or any(c in raw_orig for c in ("\r", "\n", "\x00")) or "%0d" in low or "%0a" in low or "%00" in low:
+    if (
+        not raw_orig
+        or any(c in raw_orig for c in ("\r", "\n", "\x00", "\t"))
+        or any(tok in low for tok in ("%0d", "%0a", "%00", "%09"))
+    ):
         return "#"
     parse_in = raw_orig.replace("[REDACTED-IP]", "redacted-ip.invalid")
     try:
         parsed = urlparse(parse_in)
+        port_val = parsed.port
     except ValueError:
+        return "#"
+    if port_val is not None and not (1 <= port_val <= 65535):
         return "#"
     if parsed.scheme.lower() in {"http", "https", "mailto"}:
         return html.escape(redact_public_ips(raw_orig), quote=True)
@@ -137,7 +149,7 @@ def send_gmail_digest(
     safe_subject = re.sub(r"[\r\n]+", " ", _scrub_secret_and_ips(subject, secret)).strip()
     safe_html = _scrub_secret_and_ips(html_body, secret)
     safe_text = _scrub_secret_and_ips(text_body, secret)
-    safe_user = _scrub_secret_and_ips(config.gmail_user or "", secret).strip()
+    safe_user = re.sub(r"[\r\n]+", " ", _scrub_secret_and_ips(config.gmail_user or "", secret)).strip()
 
     msg = EmailMessage()
     msg["Subject"] = safe_subject
@@ -461,7 +473,8 @@ def render_mobile_hub(
 ) -> Path:
     """Render a dark-slate, responsive, bilingual mobile+laptop HTML hub."""
     out_path = Path(output_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if has_symlink_or_reparse_ancestor(out_path):
+        raise ValueError(f"Unsafe symlink/reparse parent directory refused: {out_path.parent}")
 
     safe_r1 = redact_data(r1_data) if r1_data is not None else None
     safe_r2 = redact_data(r2_data) if r2_data is not None else None
@@ -777,7 +790,7 @@ def render_mobile_hub(
 </html>
 """
     scrubbed_html = redact_public_ips(full_html)
-    out_path.write_text(scrubbed_html, encoding="utf-8")
+    atomic_write_text(out_path, scrubbed_html, encoding="utf-8")
     return out_path
 
 
@@ -786,11 +799,50 @@ class _HubHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def _is_loopback_bind(host: str) -> bool:
+    clean = host.strip().strip("[]").split("%", 1)[0].lower().rstrip(".")
+    if clean == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_trusted_loopback_host_header(raw_host: str) -> bool:
+    if not raw_host or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw_host):
+        return False
+    try:
+        parsed = urlsplit(f"http://{raw_host}")
+    except ValueError:
+        return False
+    if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+        return False
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return False
+    return _is_loopback_bind(hostname)
+
+
+class _HubHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 class _HubHTTPServerV6(_HubHTTPServer):
     address_family = socket.AF_INET6
 
 
 class _ScrubbedHubHandler(SimpleHTTPRequestHandler):
+    def _is_host_allowed(self) -> bool:
+        if not getattr(self.server, "loopback_only", False):
+            return True
+        host_headers = [val.strip() for val in self.headers.get_all("Host", [])]
+        if len(host_headers) > 1:
+            return False
+        if not host_headers:
+            return True
+        return _is_trusted_loopback_host_header(host_headers[0])
+
     def end_headers(self) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -807,11 +859,28 @@ class _ScrubbedHubHandler(SimpleHTTPRequestHandler):
         )
         super().end_headers()
 
+    def do_HEAD(self) -> None:
+        if not self._is_host_allowed():
+            self.send_error(403, "Untrusted Host header")
+            return
+        super().do_HEAD()
+
     def do_GET(self) -> None:
+        if not self._is_host_allowed():
+            self.send_error(403, "Untrusted Host header")
+            return
         if self.path in {"", "/"}:
             hub_file = Path(self.directory) / "daily_hub.html"
-            if hub_file.is_file():
+            if (
+                not is_symlink_or_reparse(hub_file)
+                and not has_symlink_or_reparse_ancestor(hub_file)
+                and hub_file.is_file()
+            ):
                 self.path = "/daily_hub.html"
+        local_target = Path(self.translate_path(self.path))
+        if is_symlink_or_reparse(local_target) or has_symlink_or_reparse_ancestor(local_target):
+            self.send_error(403, "Forbidden")
+            return
         super().do_GET()
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -824,10 +893,11 @@ class _ScrubbedHubHandler(SimpleHTTPRequestHandler):
 def _preflight_tcp_probe(host: str, port: int) -> None:
     if port == 0:
         return
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    bind_host = host.strip().strip("[]").split("%", 1)[0]
+    family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
     probe = socket.socket(family, socket.SOCK_STREAM)
     try:
-        probe.bind((host, port))
+        probe.bind((bind_host, port))
     except OSError as exc:
         raise RuntimeError(
             f"Port {host}:{port} unavailable: {redact_public_ips(str(exc))}"
@@ -842,17 +912,28 @@ def create_hub_server(
     port: int = 8787,
 ) -> ThreadingHTTPServer:
     """Create a pre-flight verified ThreadingHTTPServer serving output_dir."""
-    resolved_dir = Path(output_dir).resolve()
+    if not isinstance(host, str) or not host.strip() or has_control_chars(host):
+        raise ValueError("Invalid hub bind host")
+    if isinstance(port, bool) or not isinstance(port, int) or not (0 <= port <= 65535):
+        raise ValueError(f"Invalid hub port (expected int 0..65535): {port!r}")
+    raw_dir = Path(output_dir)
+    if is_symlink_or_reparse(raw_dir) or has_symlink_or_reparse_ancestor(raw_dir):
+        raise ValueError(f"Unsafe symlink/reparse hub directory refused: {raw_dir}")
+    resolved_dir = raw_dir.resolve()
     resolved_dir.mkdir(parents=True, exist_ok=True)
-    _preflight_tcp_probe(host, port)
+    if is_symlink_or_reparse(resolved_dir) or has_symlink_or_reparse_ancestor(resolved_dir):
+        raise ValueError(f"Unsafe symlink/reparse hub directory refused: {resolved_dir}")
+    clean_host = host.strip()
+    _preflight_tcp_probe(clean_host, port)
     handler_cls = partial(_ScrubbedHubHandler, directory=str(resolved_dir))
-    server_cls = _HubHTTPServerV6 if ":" in host else _HubHTTPServer
+    server_cls = _HubHTTPServerV6 if ":" in clean_host else _HubHTTPServer
     try:
-        server = server_cls((host, port), handler_cls)
+        server = server_cls((clean_host, port), handler_cls)
     except OSError as exc:
         raise RuntimeError(
-            f"Unable to bind hub server on {host}:{port}: {redact_public_ips(str(exc))}"
+            f"Unable to bind hub server on {clean_host}:{port}: {redact_public_ips(str(exc))}"
         ) from exc
+    server.loopback_only = _is_loopback_bind(clean_host)  # type: ignore[attr-defined]
     server.timeout = 0.25
     return server
 
@@ -885,6 +966,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="HTTP server bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8787, help="HTTP server port (default: 8787)")
     args = parser.parse_args(argv)
+    if not str(args.host).strip() or has_control_chars(str(args.host)):
+        parser.error("--host cannot be empty or contain control characters")
+    if isinstance(args.port, bool) or not (0 <= int(args.port) <= 65535):
+        parser.error("--port must be between 0 and 65535")
 
     cfg = AppConfig.from_workspace()
     if args.poll_actions:

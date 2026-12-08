@@ -407,3 +407,96 @@ def test_cycle223_linux_home_secret_key_ssrf_multicast_tamper_headers_and_safe_u
             t.join(timeout=2.0)
 
 
+def test_cycle378_imds_local_xsrf_zone_dns_rebinding_and_hub_ancestor_guards(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Verify Azure/Oracle IMDS + .local SSRF blocking, csrftoken/xsrf redaction, IPv6 zone/brackets, ancestor hub dir check, and DNS-rebinding 403."""
+    import os
+    from pathlib import Path
+    import socket
+    import threading
+    from types import SimpleNamespace
+    import pytest
+    from daily_automations.core import delivery, ip_redactor
+    from daily_automations.r1_radar import scrapers
+
+    # 1. Expanded Cloud IMDS & .local SSRF blocking
+    for blocked in (
+        "http://168.63.129.16/metadata/instance",
+        "http://192.0.0.192/opc/v2/instance/",
+        "https://metadata.azure.internal/",
+        "https://metadata.tencentyun.com/",
+        "http://nas.local/feed.xml",
+    ):
+        res = scrapers.fetch_page(blocked, timeout=1.0)
+        assert res["status"] == "error"
+        assert res["error"] == "ssrf_blocked"
+
+    # 2. XSRF/csrftoken scrubbing & bracketed/zone IP classification
+    scrubbed = ip_redactor.redact_public_ips("csrftoken=djSec11 X-XSRF-Token: axSec22 wan=93.184.216.34")
+    assert "djSec11" not in scrubbed
+    assert "axSec22" not in scrubbed
+    assert "93.184.216.34" not in scrubbed
+    assert ip_redactor.CREDENTIAL_TOKEN in scrubbed
+    assert ip_redactor.REDACTION_TOKEN in scrubbed
+    assert ip_redactor.is_public_ip("[8.8.8.8]") is True
+    assert ip_redactor.is_public_ip("[2001:4860:4860::8888%eth0]") is True
+    assert ip_redactor.is_public_ip("[::1%lo]") is False
+
+    # 3. Ancestor symlink/junction guard in create_hub_server
+    parent = tmp_path / "junc_parent"
+    parent.mkdir()
+    nested_hub = parent / "hub_sub"
+    orig_lstat = os.lstat
+
+    def _fake_lstat(p, *args, **kwargs):
+        if Path(p) == parent:
+            return SimpleNamespace(st_mode=0, st_file_attributes=0x400, st_reparse_tag=0xA0000003)
+        return orig_lstat(p, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os.path, "islink", lambda _p: False)
+        mp.setattr(os, "lstat", _fake_lstat)
+        with pytest.raises(ValueError, match="Unsafe symlink/reparse"):
+            delivery.create_hub_server(nested_hub, host="127.0.0.1", port=0)
+
+    # 4. Hub HTTP server loopback Host header DNS-rebinding rejection (403) vs trusted loopback (200)
+    hub_dir = tmp_path / "live_hub"
+    hub_dir.mkdir()
+    (hub_dir / "daily_hub.html").write_text("<html><body>safe-hub</body></html>", encoding="utf-8")
+    with delivery.create_hub_server(hub_dir, host="127.0.0.1", port=0) as srv:
+        port = int(srv.server_address[1])
+
+        def _send_raw(req_bytes: bytes) -> str:
+            with socket.create_connection(("127.0.0.1", port), timeout=3.0) as sock:
+                sock.sendall(req_bytes)
+                chunks = []
+                while True:
+                    data = sock.recv(4096)
+                    if not data:
+                        break
+                    chunks.append(data)
+            return b"".join(chunks).decode("latin-1")
+
+        t1 = threading.Thread(target=srv.handle_request, daemon=True)
+        t1.start()
+        bad_resp = _send_raw(b"GET / HTTP/1.1\r\nHost: evil.example:8787\r\nConnection: close\r\n\r\n")
+        t1.join(timeout=2.0)
+        assert "403 Untrusted Host header" in bad_resp
+
+        t2 = threading.Thread(target=srv.handle_request, daemon=True)
+        t2.start()
+        dup_resp = _send_raw(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        t2.join(timeout=2.0)
+        assert "403 Untrusted Host header" in dup_resp
+
+        t3 = threading.Thread(target=srv.handle_request, daemon=True)
+        t3.start()
+        ok_resp = _send_raw(b"GET / HTTP/1.1\r\nHost: localhost:8787\r\nConnection: close\r\n\r\n")
+        t3.join(timeout=2.0)
+        assert "200 OK" in ok_resp
+        assert "safe-hub" in ok_resp
+
+
+

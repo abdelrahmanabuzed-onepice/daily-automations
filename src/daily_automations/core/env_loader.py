@@ -7,8 +7,16 @@ import re
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
+from daily_automations.core.ip_redactor import (
+    has_control_chars,
+    has_symlink_or_reparse_ancestor,
+    is_symlink_or_reparse,
+    read_safe_text_file,
+)
+
 _EXPORT_PREFIX_RE = re.compile(r"^\s*export\s+")
 _INLINE_COMMENT_RE = re.compile(r"(?<!\s)\s+#.*$")
+_MAX_ENV_BYTES = 1_048_576
 
 
 def _discover_env_path() -> Optional[Path]:
@@ -20,7 +28,11 @@ def _discover_env_path() -> Optional[Path]:
     if len(resolved_file.parents) > 3:
         candidates.append(resolved_file.parents[3] / ".env")
     for candidate in candidates:
-        if candidate.is_file():
+        if (
+            not is_symlink_or_reparse(candidate)
+            and not has_symlink_or_reparse_ancestor(candidate)
+            and candidate.is_file()
+        ):
             return candidate
     return None
 
@@ -77,13 +89,27 @@ def load_env(env_path: Optional[Path] = None, *, override: bool = False) -> Dict
 
     Never logs, prints, or includes secret values in exception messages.
     """
-    resolved_path = Path(env_path) if env_path is not None else _discover_env_path()
-    if resolved_path is None or not resolved_path.is_file():
+    if env_path is not None:
+        raw_env = str(env_path)
+        if not raw_env.strip() or has_control_chars(raw_env):
+            raise ValueError("Invalid .env path (empty or contains control characters)")
+        resolved_path = Path(env_path)
+    else:
+        resolved_path = _discover_env_path()
+    if resolved_path is None:
         return {}
-
+    if is_symlink_or_reparse(resolved_path) or has_symlink_or_reparse_ancestor(resolved_path):
+        raise ValueError(f"Unsafe symlink/reparse .env path refused: {resolved_path}")
+    if not resolved_path.is_file():
+        return {}
+    raw_text = read_safe_text_file(
+        resolved_path,
+        max_bytes=_MAX_ENV_BYTES,
+        encoding="utf-8-sig",
+        label=".env file",
+    )
     parsed: Dict[str, str] = {}
-    with resolved_path.open("r", encoding="utf-8-sig") as handle:
-        for raw_line in handle:
+    for raw_line in raw_text.splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue

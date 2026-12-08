@@ -8,17 +8,28 @@ import math
 import os
 import re
 import socket
-import xml.etree.ElementTree as ET
+import ssl
+try:
+    import defusedxml.ElementTree as ET  # type: ignore[import-not-found]
+except ImportError:
+    import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
 from daily_automations.core.ip_redactor import redact_data
 
-_XML_FORBIDDEN_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
-_CLOUD_META_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "instance-data", "metadata"})
-_BLOCKED_INTERNAL_SUFFIXES = (".internal", ".onion", ".localdomain", ".home.arpa", ".lan", ".arpa", ".invalid")
+_XML_FORBIDDEN_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION)\b", re.IGNORECASE)
+_CLOUD_META_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "metadata.tencentyun.com",
+    "instance-data",
+    "metadata",
+})
+_BLOCKED_INTERNAL_SUFFIXES = (".internal", ".onion", ".local", ".localdomain", ".home.arpa", ".lan", ".arpa", ".invalid")
 
 
 def _is_blocked_imds_addr(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -28,14 +39,18 @@ def _is_blocked_imds_addr(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -
         addr.is_link_local
         or addr.is_unspecified
         or addr.is_multicast
-        or str(addr) in ("100.100.100.200", "fd00:ec2::254")
+        or str(addr) in ("100.100.100.200", "168.63.129.16", "192.0.0.192", "fd00:ec2::254")
     )
 
 
 def _is_ssrf_blocked_url(url: str) -> str | None:
-    raw_url = url or ""
+    if not isinstance(url, str):
+        return "unsupported_scheme"
+    raw_url = url
     low_url = raw_url.lower()
-    if any(ch in raw_url for ch in ("\r", "\n", "\x00")) or "%0d" in low_url or "%0a" in low_url or "%00" in low_url:
+    if any(ch in raw_url for ch in ("\r", "\n", "\x00", "\t")) or any(
+        tok in low_url for tok in ("%0d", "%0a", "%00", "%09")
+    ):
         return "invalid_control_chars"
     try:
         parts = urlsplit(raw_url)
@@ -43,20 +58,35 @@ def _is_ssrf_blocked_url(url: str) -> str | None:
         return "unsupported_scheme"
     if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
         return "unsupported_scheme"
-    host = (parts.hostname or "").strip().rstrip(".").lower()
-    if not host or host in _CLOUD_META_HOSTS or host.endswith(_BLOCKED_INTERNAL_SUFFIXES):
-        return "ssrf_blocked"
     try:
-        addr = ipaddress.ip_address(host.split("%", 1)[0])
+        port_val = parts.port
+    except ValueError:
+        return "unsupported_scheme"
+    if port_val is not None and not (1 <= port_val <= 65535):
+        return "unsupported_scheme"
+    host = (parts.hostname or "").strip().rstrip(".").lower()
+    if not host or any(ch.isspace() for ch in host) or host in _CLOUD_META_HOSTS or host.endswith(_BLOCKED_INTERNAL_SUFFIXES):
+        return "ssrf_blocked"
+    ip_lit = host.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(ip_lit)
         if _is_blocked_imds_addr(addr):
             return "ssrf_blocked"
         return None
     except ValueError:
         pass
+    if not any(ch.isspace() for ch in ip_lit):
+        try:
+            packed = socket.inet_aton(ip_lit)
+            if _is_blocked_imds_addr(ipaddress.IPv4Address(packed)):
+                return "ssrf_blocked"
+            return None
+        except OSError:
+            pass
 
     if host != "localhost":
         try:
-            infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(host, port_val or (443 if parts.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
         except OSError:
             infos = []
         for info in infos:
@@ -70,13 +100,31 @@ def _is_ssrf_blocked_url(url: str) -> str | None:
 
 
 class _SafeRedirectHandler(HTTPRedirectHandler):
-    """Validate redirect targets via _is_ssrf_blocked_url before following HTTP redirects."""
+    """Validate redirect targets via _is_ssrf_blocked_url and strip sensitive headers cross-origin."""
+
+    _SENSITIVE_REDIRECT_HEADERS = frozenset({
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "x-api-key",
+        "x-goog-api-key",
+        "x-auth-token",
+    })
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         reason = _is_ssrf_blocked_url(newurl)
         if reason:
             raise ValueError(reason)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            old_parts = urlsplit(req.full_url)
+            new_parts = urlsplit(new_req.full_url)
+            if (old_parts.scheme.lower(), old_parts.netloc.lower()) != (new_parts.scheme.lower(), new_parts.netloc.lower()):
+                for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
+                    for key in list(hdr_dict.keys()):
+                        if key.lower() in self._SENSITIVE_REDIRECT_HEADERS:
+                            del hdr_dict[key]
+        return new_req
 
 _DEFAULT_HEADERS = {
     'User-Agent': (
@@ -106,15 +154,18 @@ def fetch_page(url, timeout=5.0, no_network=False, headers=None):
     if headers:
         req_headers.update(headers)
     try:
-        safe_timeout = float(timeout)
-    except (TypeError, ValueError):
+        safe_timeout = 5.0 if isinstance(timeout, bool) else float(timeout)
+    except (TypeError, ValueError, OverflowError):
         safe_timeout = 5.0
-    if not math.isfinite(safe_timeout):
+    if not math.isfinite(safe_timeout) or safe_timeout <= 0:
         safe_timeout = 5.0
     safe_timeout = max(0.2, min(safe_timeout, 30.0))
     try:
         req = Request(url, headers=req_headers)
-        opener = build_opener(_SafeRedirectHandler)
+        opener = build_opener(
+            _SafeRedirectHandler,
+            HTTPSHandler(context=ssl.create_default_context()),
+        )
         with opener.open(req, timeout=safe_timeout) as response:
             body = response.read(2_000_001)[:2_000_000].decode('utf-8', errors='replace')
             return {'status': 'ok', 'http_status': response.status, 'html': body}
@@ -216,6 +267,7 @@ def parse_wuzzuf_html(html_doc, base_url='https://wuzzuf.net'):
 
 
 def parse_wuzzuf_json(raw_doc, base_url='https://wuzzuf.net'):
+    raw_doc = (raw_doc or "").lstrip("\ufeff")
     if not raw_doc:
         return []
     try:
@@ -257,13 +309,14 @@ def parse_wuzzuf_json(raw_doc, base_url='https://wuzzuf.net'):
 
 
 def parse_remoteok_json(raw_doc, base_url='https://remoteok.com', limit=40):
+    raw_doc = (raw_doc or "").lstrip("\ufeff")
     if not raw_doc:
         return []
     try:
         payload = json.loads(raw_doc)
     except (ValueError, TypeError):
         return []
-    if not isinstance(payload, list):
+    if not isinstance(payload, list) or limit <= 0:
         return []
     leads, seen = [], set()
     for item in payload:
@@ -277,7 +330,13 @@ def parse_remoteok_json(raw_doc, base_url='https://remoteok.com', limit=40):
         if urlsplit(url).scheme not in {'http', 'https'} or url in seen:
             continue
         seen.add(url)
-        tags = [str(t).strip() for t in (item.get('tags') or []) if str(t).strip()]
+        raw_tags = item.get('tags')
+        if isinstance(raw_tags, (list, tuple)):
+            tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+        elif isinstance(raw_tags, str) and raw_tags.strip():
+            tags = [raw_tags.strip()]
+        else:
+            tags = []
         desc_text = _strip_html(item.get('description') or '')
         combined_desc = f"{' '.join(tags)} {desc_text}".strip()
         lead_id = 'remoteok_' + hashlib.sha256(url.encode()).hexdigest()[:20]
@@ -301,23 +360,37 @@ def parse_remoteok_json(raw_doc, base_url='https://remoteok.com', limit=40):
 
 
 def parse_rss_xml(xml_doc, platform='weworkremotely', base_url='https://weworkremotely.com', limit=40):
-    if not xml_doc or '<item' not in xml_doc or _XML_FORBIDDEN_RE.search(xml_doc):
+    xml_doc = (xml_doc or "").lstrip("\ufeff").strip()
+    if not xml_doc or "\x00" in xml_doc or limit <= 0 or _XML_FORBIDDEN_RE.search(xml_doc):
+        return []
+    low_xml = xml_doc.lower()
+    if "<item" not in low_xml and ":item" not in low_xml and "<entry" not in low_xml and ":entry" not in low_xml:
         return []
     try:
         root = ET.fromstring(xml_doc)
     except ET.ParseError:
         return []
+    for elem in root.iter():
+        if isinstance(elem.tag, str) and elem.tag.startswith("{") and "}" in elem.tag:
+            elem.tag = elem.tag.rsplit("}", 1)[1]
+    entries = root.findall('.//item') or root.findall('.//entry')
     leads, seen = [], set()
-    for item in root.findall('.//item'):
+    for item in entries:
         title = (item.findtext('title') or '').strip()
         raw_link = (item.findtext('link') or '').strip()
+        if not raw_link:
+            link_el = item.find('link')
+            if link_el is not None:
+                raw_link = (link_el.get('href') or link_el.text or '').strip()
         if not title or not raw_link:
             continue
         url = urljoin(base_url, raw_link)
         if urlsplit(url).scheme not in {'http', 'https'} or url in seen:
             continue
         seen.add(url)
-        desc = _strip_html(item.findtext('description') or '')
+        desc = _strip_html(
+            item.findtext('description') or item.findtext('summary') or item.findtext('content') or ''
+        )
         lead_id = platform + '_' + hashlib.sha256(url.encode()).hexdigest()[:20]
         leads.append({
             'id': lead_id,
@@ -495,13 +568,19 @@ def scrape_weworkremotely(url=None, timeout=8.0, no_network=False):
 
 
 def scrape_all(no_network=False, mostaql_url=None, wuzzuf_url=None, timeout=5.0):
+    try:
+        base_t = 5.0 if isinstance(timeout, bool) else float(timeout)
+    except (TypeError, ValueError, OverflowError):
+        base_t = 5.0
+    if not math.isfinite(base_t) or base_t <= 0:
+        base_t = 5.0
     return (
-        scrape_nafezly(timeout=max(timeout, 6.0), no_network=no_network)
-        + scrape_kafiil(timeout=max(timeout, 6.0), no_network=no_network)
-        + scrape_mostaql(mostaql_url, timeout, no_network)
-        + scrape_wuzzuf(wuzzuf_url, timeout, no_network)
-        + scrape_remoteok(timeout=max(timeout, 8.0), no_network=no_network)
-        + scrape_weworkremotely(timeout=max(timeout, 8.0), no_network=no_network)
+        scrape_nafezly(timeout=max(base_t, 6.0), no_network=no_network)
+        + scrape_kafiil(timeout=max(base_t, 6.0), no_network=no_network)
+        + scrape_mostaql(mostaql_url, base_t, no_network)
+        + scrape_wuzzuf(wuzzuf_url, base_t, no_network)
+        + scrape_remoteok(timeout=max(base_t, 8.0), no_network=no_network)
+        + scrape_weworkremotely(timeout=max(base_t, 8.0), no_network=no_network)
     )
 
 

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from daily_automations.core.config import AppConfig
-from daily_automations.core.ip_redactor import redact_data
+from daily_automations.core.ip_redactor import read_safe_text_file, redact_data
 
 
 def _run(cmd, cwd, timeout=10, env=None):
@@ -51,8 +51,10 @@ def run_repo_pulse(workspace_root=None, skip_tests=False):
         e2e = _run([sys.executable, str(gate), '--tier', '1'], root, timeout=45)
     profile = root / 'github-profile' / 'README.md'
     try:
-        content = profile.read_text(encoding='utf-8', errors='replace')
-    except OSError:
+        content = read_safe_text_file(
+            profile, max_bytes=512 * 1024, encoding='utf-8', errors='replace', label='profile README'
+        )
+    except (OSError, ValueError):
         content = ''
     missing = [name for name in ('bughunter-ai', 'network-protocol-auditor') if name not in content]
     return redact_data({'repos': repos, 'total_repos': len(repos), 'profile_drift': {'missing': missing}, 'test_gate': e2e,

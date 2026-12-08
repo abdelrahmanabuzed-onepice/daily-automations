@@ -7,7 +7,14 @@ from pathlib import Path
 
 from daily_automations.core.config import AppConfig
 from daily_automations.core.delivery import render_mobile_hub, send_gmail_digest
-from daily_automations.core.ip_redactor import redact_data
+from daily_automations.core.ip_redactor import (
+    atomic_write_text,
+    has_control_chars,
+    has_symlink_or_reparse_ancestor,
+    is_symlink_or_reparse,
+    read_safe_text_file,
+    redact_data,
+)
 
 
 def cli_config(argv, description):
@@ -21,13 +28,32 @@ def cli_config(argv, description):
     parser.add_argument('--output-dir', type=Path)
     args = parser.parse_args(argv)
     root = args.workspace_root or os.environ.get('DAILY_AUTOMATIONS_WORKSPACE') or os.environ.get('DAILY_AUTOMATIONS_WORKSPACE_ROOT')
+    if root is not None:
+        if (
+            has_control_chars(str(root))
+            or is_symlink_or_reparse(Path(root))
+            or has_symlink_or_reparse_ancestor(Path(root))
+        ):
+            raise ValueError('Unsafe or malformed workspace root path')
     config = AppConfig.from_workspace(Path(root) if root else None)
     data = os.environ.get('DAILY_AUTOMATIONS_DATA_DIR')
     if data:
+        if (
+            has_control_chars(str(data))
+            or is_symlink_or_reparse(Path(data))
+            or has_symlink_or_reparse_ancestor(Path(data))
+        ):
+            raise ValueError('Unsafe or malformed data directory path')
         config.data_dir = Path(data).resolve()
         config.db_path = config.data_dir / 'daily_automations.sqlite'
     output = args.output_dir or os.environ.get('DAILY_AUTOMATIONS_OUTPUT_DIR')
     if output:
+        if (
+            has_control_chars(str(output))
+            or is_symlink_or_reparse(Path(output))
+            or has_symlink_or_reparse_ancestor(Path(output))
+        ):
+            raise ValueError('Unsafe or malformed output directory path')
         config.output_dir = Path(output).resolve()
         config.hub_html_path = config.output_dir / 'daily_hub.html'
     config.ensure_dirs()
@@ -36,7 +62,10 @@ def cli_config(argv, description):
 
 def read_snapshot(path):
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        text = read_safe_text_file(
+            path, max_bytes=4 * 1024 * 1024, encoding='utf-8', label='snapshot'
+        )
+        data = json.loads(text)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
@@ -62,27 +91,29 @@ def write_reports(name, payload, config, args):
     payload = redact_data(payload)
     # Reports are sanitized before any disk write or delivery.
     text = json.dumps(payload, ensure_ascii=False, indent=2)
-    snapshot = config.output_dir / (name + '_latest.json')
-    snapshot.write_text(text, encoding='utf-8')
+    snapshot = atomic_write_text(config.output_dir / (name + '_latest.json'), text, encoding='utf-8')
     other = 'r2' if name == 'r1' else 'r1'
     previous = read_snapshot(config.output_dir / (other + '_latest.json'))
     r1, r2 = (payload, previous) if name == 'r1' else (previous, payload)
     render_mobile_hub(r1, r2, config.hub_html_path, config.gmail_user)
     brief = '# ' + ('Opportunity Radar' if name == 'r1' else 'Technical Mastery') + '\n\n```json\n' + text + '\n```\n'
-    (config.output_dir / (name + '_brief.md')).write_text(brief, encoding='utf-8')
+    atomic_write_text(config.output_dir / (name + '_brief.md'), brief, encoding='utf-8')
     if name == 'r1':
         from daily_automations.r1_radar.matcher import export_top_tech_markdown
 
         export_top_tech_markdown(payload.get('leads', []), config.output_dir / 'r1_top_tech.md')
     delivery = {'status': 'not_requested', 'sent': False}
     if args.send_email:
-        delivery = send_gmail_digest(config, '[Daily] ' + name.upper(), config.hub_html_path.read_text(encoding='utf-8'), text,
+        hub_html = read_safe_text_file(
+            config.hub_html_path, max_bytes=4 * 1024 * 1024, encoding='utf-8', label='hub HTML'
+        )
+        delivery = send_gmail_digest(config, '[Daily] ' + name.upper(), hub_html, text,
                                      dry_run=args.dry_run)
     payload['delivery'] = delivery
     if delivery.get('status') == 'error':
         payload['status'] = 'degraded'
     payload = redact_data(payload)
-    snapshot.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    atomic_write_text(snapshot, json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
     if args.json:
         _safe_stdout_print(
             json.dumps(payload, ensure_ascii=False),

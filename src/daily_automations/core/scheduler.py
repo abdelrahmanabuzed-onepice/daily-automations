@@ -16,7 +16,7 @@ from daily_automations.core.config import (
     R2_SCHEDULE_TIME,
     R2_TASK_NAME,
 )
-from daily_automations.core.ip_redactor import redact_public_ips
+from daily_automations.core.ip_redactor import read_safe_text_file, redact_public_ips
 
 
 @dataclass(frozen=True)
@@ -276,7 +276,10 @@ def verify_1700_sidecar_intact(
     checks["sidecar_exists"] = True
 
     try:
-        data = json.loads(s_path.read_text(encoding="utf-8"))
+        raw_sidecar = read_safe_text_file(
+            s_path, max_bytes=512 * 1024, encoding="utf-8", label="sidecar.json"
+        )
+        data = json.loads(raw_sidecar)
         if not isinstance(data, dict):
             raise ValueError("sidecar.json root must be a JSON object")
         checks["json_valid"] = True
