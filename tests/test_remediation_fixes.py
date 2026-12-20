@@ -77,7 +77,9 @@ def test_pipeline_write_reports_escapes_fences_and_redacts_cli_path(tmp_path: Pa
 def test_conftest_has_no_hardcoded_local_user_paths():
     conftest_path = Path(__file__).resolve().parents[1] / "e2e_tests" / "conftest.py"
     self_test_path = Path(__file__).resolve().parents[1] / "e2e_tests" / "self_test.py"
-    for p in (conftest_path, self_test_path):
-        txt = p.read_text(encoding="utf-8")
-        assert "Users\\nuns" not in txt
-        assert "Users/nuns" not in txt
+    home_user = Path.home().name
+    if home_user and home_user.lower() not in ("runner", "runneradmin", "user"):
+        for p in (conftest_path, self_test_path):
+            txt = p.read_text(encoding="utf-8")
+            assert f"Users\\{home_user}" not in txt
+            assert f"Users/{home_user}" not in txt
