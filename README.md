@@ -1,7 +1,7 @@
 # Daily Personal Production Automations (`daily_automations`)
 
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/)
-[![Tests: 210 passed](https://img.shields.io/badge/Tests-210_passed-34d399)](tests/test_core.py)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776ab)](https://www.python.org/)
+[![Tests: 224 passed](https://img.shields.io/badge/Tests-224_passed-34d399)](tests/test_core.py)
 [![Portfolio Hub](https://img.shields.io/badge/Portfolio-daily--automations-0ea5e9)](https://abdelrahmanabuzed-onepice.github.io/#daily-automations)
 
 A Python 3.9+ stdlib-first suite providing two complementary daily automations (R1 & R2) designed for daily laptop and mobile use without disturbing the existing **17:00** Antigravity Career & Project Progress review.
@@ -9,6 +9,8 @@ A Python 3.9+ stdlib-first suite providing two complementary daily automations (
 ---
 
 ## 1. Daily Schedule Overview
+
+![Daily Automations Dark-Slate HTML Hub](docs/screenshots/daily_hub.png)
 
 | Time | Automation | Purpose | Delivery Channel |
 |------|------------|---------|------------------|
@@ -166,6 +168,14 @@ schtasks /Query /TN DailyAuto_R2_SkillAndRepoPulse /FO LIST /V
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\uninstall_schedules.ps1
 ```
+
+---
+
+## 8. What Was Fixed (v1.0.1)
+
+- **Clone-Safe Package Root (`core/config.py`)**: Anchored default `AppConfig.from_workspace()` to `Path(__file__).resolve().parents[3]` and added `daily-automations` fallback resolution so hyphenated clones never write to a rogue sibling `daily_automations/` directory.
+- **Portable E2E Config & Redacted Paths (`e2e_tests/`, `core/scheduler.py`, `core/pipeline.py`)**: Removed hardcoded `C:\Users\<user>\...` paths from `e2e_tests/conftest.py` and `e2e_tests/self_test.py`; redacted user profile paths in sidecar verification & CLI summaries; escaped triple backticks in Markdown briefs; validated `cmd.exe` task-command arguments against shell metacharacters.
+- **Python 3.9 Compatibility & Packaging (`r1_radar/scrapers.py`, `pyproject.toml`, `setup.py`)**: Added `from __future__ import annotations` for Python 3.9 compatibility, bumped `setuptools>=64.0`, and added `setup.py` + cross-OS CI matrix (`3.9`, `3.11`, `3.12`).
 
 ---
 

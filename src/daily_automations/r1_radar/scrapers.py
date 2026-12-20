@@ -1,4 +1,6 @@
 """Bounded public listing readers. Network failures produce empty results."""
+from __future__ import annotations
+
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html

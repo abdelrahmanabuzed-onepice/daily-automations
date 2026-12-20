@@ -96,11 +96,17 @@ class AppConfig:
     ) -> AppConfig:
         """Construct AppConfig resolved against workspace_root."""
         if workspace_root is None:
-            resolved_ws = Path(__file__).resolve().parents[4]
+            package_root = Path(__file__).resolve().parents[3]
+            resolved_ws = package_root.parent
         else:
             resolved_ws = Path(workspace_root).resolve()
-
-        package_root = resolved_ws / "daily_automations"
+            hyphen_root = resolved_ws / "daily-automations"
+            underscore_root = resolved_ws / "daily_automations"
+            package_root = (
+                hyphen_root
+                if hyphen_root.is_dir() and not underscore_root.is_dir()
+                else underscore_root
+            )
         data_dir = package_root / "data"
         output_dir = package_root / "output"
         db_path = data_dir / "daily_automations.sqlite"

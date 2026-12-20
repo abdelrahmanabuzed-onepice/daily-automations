@@ -14,6 +14,7 @@ from daily_automations.core.ip_redactor import (
     is_symlink_or_reparse,
     read_safe_text_file,
     redact_data,
+    redact_public_ips,
 )
 
 
@@ -96,7 +97,8 @@ def write_reports(name, payload, config, args):
     previous = read_snapshot(config.output_dir / (other + '_latest.json'))
     r1, r2 = (payload, previous) if name == 'r1' else (previous, payload)
     render_mobile_hub(r1, r2, config.hub_html_path, config.gmail_user)
-    brief = '# ' + ('Opportunity Radar' if name == 'r1' else 'Technical Mastery') + '\n\n```json\n' + text + '\n```\n'
+    safe_md_json = text.replace("```", "'''")
+    brief = '# ' + ('Opportunity Radar' if name == 'r1' else 'Technical Mastery') + '\n\n```json\n' + safe_md_json + '\n```\n'
     atomic_write_text(config.output_dir / (name + '_brief.md'), brief, encoding='utf-8')
     if name == 'r1':
         from daily_automations.r1_radar.matcher import export_top_tech_markdown
@@ -120,5 +122,5 @@ def write_reports(name, payload, config, args):
             fallback_ascii=json.dumps(payload, ensure_ascii=True),
         )
     else:
-        _safe_stdout_print(name.upper() + ': ' + payload['status'] + ' — ' + str(config.hub_html_path))
+        _safe_stdout_print(name.upper() + ': ' + payload['status'] + ' — ' + redact_public_ips(str(config.hub_html_path)))
     return payload

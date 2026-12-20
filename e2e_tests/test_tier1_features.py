@@ -550,6 +550,10 @@ def test_t1_f06_04_scheduler_uninstall_clean(
 def test_t1_f06_05_1700_sidecar_integrity_check(
     target_loader: TargetLoader, verify_sidecar_integrity: Any
 ) -> None:
+    from e2e_tests.conftest import REAL_SIDECAR_PATH, REAL_WORKSPACE_ROOT
+
+    if not REAL_SIDECAR_PATH.is_file() or not (REAL_WORKSPACE_ROOT / "scan_projects.py").is_file():
+        pytest.skip("Standalone clone environment without host 17:00 sidecar/scan_projects.py")
     check_fn = target_loader.resolve_callable(
         "daily_automations.core.scheduler",
         ("verify_1700_sidecar_intact", "check_sidecar_integrity", "verify_1700_sidecar", "verify_sidecar_intact"),

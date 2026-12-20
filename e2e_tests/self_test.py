@@ -36,12 +36,15 @@ from e2e_tests.harness_helpers import (
 )
 from e2e_tests.mock_servers import MockHTTPServer, MockIMAPServer, MockSMTPServer, MockSchtasksShim
 
-REAL_SIDECAR_PATH = Path(
-    r"C:\Users\nuns\.gemini\config\sidecars\daily-career-project-progress\sidecar.json"
+REAL_SIDECAR_PATH = (
+    Path.home()
+    / ".gemini"
+    / "config"
+    / "sidecars"
+    / "daily-career-project-progress"
+    / "sidecar.json"
 )
-REAL_SCAN_PROJECTS_PATH = Path(
-    r"C:\Users\nuns\.gemini\antigravity\scratch\scan_projects.py"
-)
+REAL_SCAN_PROJECTS_PATH = _PACKAGE_ROOT.parent / "scan_projects.py"
 EXPECTED_SIDECAR_SHA256 = (
     "C720AA4F0FC103D4FA176FB8C8777E84B5349F4763C061D7E5C5BFD9888C3547"
 )

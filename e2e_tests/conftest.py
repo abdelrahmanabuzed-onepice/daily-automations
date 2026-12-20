@@ -25,11 +25,16 @@ from e2e_tests.mock_servers import (
     MockSchtasksShim,
 )
 
-REAL_WORKSPACE_ROOT = Path(r"C:\Users\nuns\.gemini\antigravity\scratch")
-REAL_DAILY_AUTOMATIONS_ROOT = REAL_WORKSPACE_ROOT / "daily_automations"
+REAL_DAILY_AUTOMATIONS_ROOT = _PACKAGE_ROOT
+REAL_WORKSPACE_ROOT = REAL_DAILY_AUTOMATIONS_ROOT.parent
 REAL_DAILY_AUTOMATIONS_SRC = REAL_DAILY_AUTOMATIONS_ROOT / "src"
-REAL_SIDECAR_PATH = Path(
-    r"C:\Users\nuns\.gemini\config\sidecars\daily-career-project-progress\sidecar.json"
+REAL_SIDECAR_PATH = (
+    Path.home()
+    / ".gemini"
+    / "config"
+    / "sidecars"
+    / "daily-career-project-progress"
+    / "sidecar.json"
 )
 REAL_SCAN_PROJECTS_PATH = REAL_WORKSPACE_ROOT / "scan_projects.py"
 REAL_ROADMAP_PATH = REAL_WORKSPACE_ROOT / "career_roadmap.md"

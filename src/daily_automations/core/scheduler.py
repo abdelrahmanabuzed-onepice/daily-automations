@@ -73,14 +73,24 @@ def get_default_tasks(
     ]
 
 
+def _validate_cmd_arg(value: str, label: str) -> str:
+    """Reject cmd.exe metacharacters, quotes, and control chars before interpolating task commands."""
+    if not value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value) or any(ch in value for ch in '&|^%<>!"\r\n'):
+        raise ValueError(f"Unsafe characters in {label} for scheduled task command")
+    return value
+
+
 def build_task_run_command(
     spec: ScheduledTaskSpec,
     python_exe: Optional[str] = None,
     package_root: Optional[Path] = None,
 ) -> str:
     """Build cmd.exe /c command setting CWD and PYTHONPATH=src with safe quoting."""
-    py_exe = str(python_exe or sys.executable)
-    pkg_root = str(Path(package_root) if package_root is not None else _default_package_root())
+    py_exe = _validate_cmd_arg(str(python_exe or sys.executable), "python_exe")
+    pkg_root = _validate_cmd_arg(
+        str(Path(package_root) if package_root is not None else _default_package_root()),
+        "package_root",
+    )
     extra_args = f" {' '.join(spec.args)}" if spec.args else ""
     return (
         f'cmd.exe /c "cd /d "{pkg_root}" && set PYTHONPATH=src&& '
@@ -266,10 +276,10 @@ def verify_1700_sidecar_intact(
     errors: List[str] = []
 
     if not s_path.is_file():
-        errors.append(f"Missing 17:00 sidecar file: {s_path}")
+        errors.append(f"Missing 17:00 sidecar file: {redact_public_ips(str(s_path))}")
         return {
             "intact": False,
-            "sidecar_path": str(s_path),
+            "sidecar_path": redact_public_ips(str(s_path)),
             "checks": checks,
             "errors": errors,
         }
@@ -287,7 +297,7 @@ def verify_1700_sidecar_intact(
         errors.append(f"Invalid sidecar JSON: {redact_public_ips(str(exc))}")
         return {
             "intact": False,
-            "sidecar_path": str(s_path),
+            "sidecar_path": redact_public_ips(str(s_path)),
             "checks": checks,
             "errors": errors,
         }
@@ -322,12 +332,12 @@ def verify_1700_sidecar_intact(
     if scan_script.is_file():
         checks["scan_projects_exists"] = True
     else:
-        errors.append(f"Missing scan_projects.py at {scan_script}")
+        errors.append(f"Missing scan_projects.py at {redact_public_ips(str(scan_script))}")
 
     intact = all(checks.values())
     return {
         "intact": intact,
-        "sidecar_path": str(s_path),
+        "sidecar_path": redact_public_ips(str(s_path)),
         "checks": checks,
         "errors": errors,
     }
