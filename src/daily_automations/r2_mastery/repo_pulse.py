@@ -5,13 +5,23 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from daily_automations.core.config import AppConfig
+from daily_automations.core.config import AppConfig, win_no_window_kwargs
 from daily_automations.core.ip_redactor import read_safe_text_file, redact_data
 
 
 def _run(cmd, cwd, timeout=10, env=None):
     try:
-        p = subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+        p = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+            **win_no_window_kwargs(),
+        )
         return redact_data({'status': 'passed' if p.returncode == 0 else 'failed', 'returncode': p.returncode, 'stdout': p.stdout[-8000:], 'stderr': p.stderr[-2000:]})
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {'status': 'error', 'error': type(exc).__name__}

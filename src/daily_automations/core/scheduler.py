@@ -15,6 +15,7 @@ from daily_automations.core.config import (
     R1_TASK_NAME,
     R2_SCHEDULE_TIME,
     R2_TASK_NAME,
+    win_no_window_kwargs,
 )
 from daily_automations.core.ip_redactor import read_safe_text_file, redact_public_ips
 
@@ -142,6 +143,7 @@ def query_task_status(
         text=True,
         encoding="utf-8",
         errors="replace",
+        **(win_no_window_kwargs() if runner is subprocess.run else {}),
     )
     if proc.returncode != 0:
         err_msg = redact_public_ips((proc.stderr or proc.stdout or "").strip())
@@ -203,6 +205,7 @@ def register_tasks(
             text=True,
             encoding="utf-8",
             errors="replace",
+            **(win_no_window_kwargs() if runner is subprocess.run else {}),
         )
         results.append(
             {
@@ -242,6 +245,7 @@ def unregister_tasks(
             text=True,
             encoding="utf-8",
             errors="replace",
+            **(win_no_window_kwargs() if runner is subprocess.run else {}),
         )
         combined = f"{proc.stdout or ''} {proc.stderr or ''}".strip()
         results.append(

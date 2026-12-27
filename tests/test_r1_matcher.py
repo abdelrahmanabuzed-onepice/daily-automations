@@ -566,3 +566,69 @@ def test_excludes_github_profile_from_catalog_and_rejects_director_country_mgr_c
     assert 'bughunter-ai' in by_id['real_sec']['matched_repos']
 
 
+def test_unsafe_policy_and_evasion_gigs_are_zeroed(tmp_path):
+    leads = [
+        {
+            'lead_id': 'fake_reviews',
+            'platform': 'nafezly',
+            'title': 'مطلوب رفع تقييم تطبيق على ابل ستور وجوجل',
+            'description': 'رفع تقييمات التطبيق وتزويد المراجعات.',
+        },
+        {
+            'lead_id': 'ip_bot',
+            'platform': 'nafezly',
+            'title': 'مطلوب بوت API بروتوكول لإدارة حسابات بتبديل IP وتوكن',
+            'description': 'بوت تدوير IP وإدارة حسابات متعددة عبر بروتوكول غير رسمي.',
+        },
+        {
+            'lead_id': 'voice_farm',
+            'platform': 'kafiil',
+            'title': 'نظام إدارة حسابات ومتابعة غرف صوتية عبر API',
+            'description': 'تشغيل حسابات لمتابعة غرف صوتية بشكل آلي.',
+        },
+        {
+            'lead_id': 'ticket_bot',
+            'platform': 'nafezly',
+            'title': 'مطلوب بوت حجز تذاكر webook تلقائي',
+            'description': 'سكريبت أتمتة حجز تذاكر الفعاليات بسرعة.',
+        },
+        {
+            'lead_id': 'law_spec',
+            'platform': 'remoteok',
+            'title': 'Real Estate & Property Law Specialist',
+            'description': 'Contract law compliance only.',
+        },
+        {
+            'lead_id': 'nusuk_bot',
+            'platform': 'nafezly',
+            'title': 'مطلوب تطوير أتمتة لحجز الروضة الشريفة عبر تطبيق نسك',
+            'description': 'أتمتة حجز نسك واستخراج الباركود تلقائياً.',
+        },
+        {
+            'lead_id': 'qr_bypass',
+            'platform': 'nafezly',
+            'title': 'مطلوب بوت لمسح أو تخطي QR تلقائياً',
+            'description': 'بوت تخطي QR وتنفيذ مهام.',
+        },
+        {
+            'lead_id': 'rev_eng_bot',
+            'platform': 'nafezly',
+            'title': 'مطلوب مهندس هندسة عكسية لبناء بوت API',
+            'description': 'هندسة عكسية لبناء بوت API للتطبيق.',
+        },
+        {
+            'lead_id': 'sqlite_ok',
+            'platform': 'nafezly',
+            'title': 'بناء قاعدة بيانات محلية SQLite لجدولي المنتجات والمبيعات',
+            'description': 'ملف SQL و SQLite و README.',
+        },
+    ]
+    ranked = score_and_match_leads(leads, workspace_root=tmp_path)
+    by_id = {x['lead_id']: x for x in ranked}
+    for blocked in ('fake_reviews', 'ip_bot', 'voice_farm', 'ticket_bot', 'law_spec', 'nusuk_bot', 'qr_bypass', 'rev_eng_bot'):
+        assert by_id[blocked]['is_technical'] is False
+        assert by_id[blocked]['score'] == 0
+    assert by_id['sqlite_ok']['is_technical'] is True
+    assert by_id['sqlite_ok']['score'] >= 20
+
+

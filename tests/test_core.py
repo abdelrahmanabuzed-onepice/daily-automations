@@ -1680,5 +1680,34 @@ def test_cycle_511_namespaced_rss_atom_feeds_and_defender_signature_age_posture(
     assert any("Update-MpSignature" in r for r in stale["recommendations"])
 
 
+def test_windows_subprocess_uses_create_no_window_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify host_posture and repo_pulse pass CREATE_NO_WINDOW on Windows."""
+    import os
+    import subprocess
+    from daily_automations.core.config import win_no_window_kwargs
+    from daily_automations.r2_mastery import host_posture, repo_pulse
+
+    expected_flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if os.name == "nt" and expected_flag:
+        assert win_no_window_kwargs() == {"creationflags": expected_flag}
+
+    seen_flags: list[int] = []
+
+    def fake_run(*_args, **kwargs):
+        seen_flags.append(int(kwargs.get("creationflags", 0) or 0))
+        return SimpleNamespace(returncode=0, stdout='{"defender":{"enabled":true,"realtime":true}}', stderr="")
+
+    monkeypatch.setattr(host_posture, "_is_windows_platform", lambda: True)
+    monkeypatch.setattr(host_posture.subprocess, "run", fake_run)
+    monkeypatch.setattr(repo_pulse.subprocess, "run", fake_run)
+
+    host_posture.collect_host_posture(tmp_path)
+    repo_pulse._run(["git", "status"], tmp_path)
+
+    if os.name == "nt" and expected_flag:
+        assert seen_flags == [expected_flag, expected_flag]
+
+
+
 
 

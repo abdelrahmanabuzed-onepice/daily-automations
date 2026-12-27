@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
 
+from daily_automations.core.config import win_no_window_kwargs
 from daily_automations.core.ip_redactor import redact_data, redact_public_ips
 
 
@@ -188,7 +189,8 @@ def collect_host_posture(workspace_root=None) -> Dict[str, Any]:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=8,
+                timeout=15,
+                **win_no_window_kwargs(),
             )
             clean = redact_public_ips(
                 re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1f]", "", p.stdout or "")

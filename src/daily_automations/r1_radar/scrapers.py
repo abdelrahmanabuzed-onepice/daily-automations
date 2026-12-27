@@ -538,7 +538,7 @@ def scrape_mostaql(url=None, timeout=5.0, no_network=False):
 
 
 def scrape_nafezly(url=None, timeout=6.0, no_network=False):
-    url = url or os.environ.get('NAFEZLY_URL', 'https://nafezly.com/projects')
+    url = url or os.environ.get('NAFEZLY_URL', 'https://nafezly.com/projects?specialize=development')
     return parse_nafezly_html(fetch_html(url, timeout, no_network), 'https://nafezly.com')
 
 
@@ -590,7 +590,7 @@ def collect_opportunities_report(no_network=False, timeout=5.0):
     """Keep partial results while exposing blocked, failed, or empty sources."""
     sources, leads = {}, []
     source_specs = (
-        ('nafezly', os.environ.get('NAFEZLY_URL', 'https://nafezly.com/projects'), parse_nafezly_html, None),
+        ('nafezly', os.environ.get('NAFEZLY_URL', 'https://nafezly.com/projects?specialize=development'), parse_nafezly_html, None),
         ('kafiil', os.environ.get('KAFIIL_URL', 'https://kafiil.com/projects/programming-web-and-application-development-2'), parse_kafiil_html, None),
         ('mostaql', os.environ.get('MOSTAQL_URL', 'https://mostaql.com/projects'), parse_mostaql_html, None),
         ('wuzzuf', os.environ.get('WUZZUF_URL', 'https://wuzzuf.net/search/jobs/?q=python%20automation'), parse_wuzzuf_html, None),

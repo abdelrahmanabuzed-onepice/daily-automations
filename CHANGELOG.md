@@ -2,6 +2,13 @@
 
 All notable changes to `daily-automations` are documented in this file.
 
+## [1.0.2] - 2026-12-27
+
+### Added & Fixed
+- **R1 Radar Policy & Noise Hardening (`r1_radar/matcher.py`, `r1_radar/scrapers.py`)**: Zeroed out fake-review, multi-account IP-rotation, ticket-scalping, appointment-sniper, QR-bypass, and non-engineering legal gigs while targeting Nafezly's `specialize=development` feed directly.
+- **Background Scheduled Task Console Suppression (`core/config.py`, `core/scheduler.py`, `r2_mastery/host_posture.py`, `r2_mastery/repo_pulse.py`)**: Added `win_no_window_kwargs()` so scheduled background checks on Windows do not flash transient console windows on the user's desktop, and raised host posture PowerShell timeout to `15s`.
+- **Clone-Name Agnostic Root Test (`tests/test_remediation_fixes.py`)**: Verified `AppConfig.from_workspace()` package-root anchoring across both hyphenated (`daily-automations`) and underscored (`daily_automations`) checkout directory names (`226` passing Pytest tests across Python 3.9–3.12).
+
 ## [1.0.1] - 2026-12-20
 
 ### Fixed

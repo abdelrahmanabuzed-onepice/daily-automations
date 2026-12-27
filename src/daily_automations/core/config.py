@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from daily_automations.core.env_loader import load_env
 
@@ -36,6 +37,15 @@ def probe_ollama(endpoint: str = DEFAULT_OLLAMA_ENDPOINT, timeout: float = 0.8) 
             return 200 <= int(status) < 300
     except (OSError, urllib.error.URLError, ValueError, TimeoutError):
         return False
+
+
+def win_no_window_kwargs() -> Dict[str, Any]:
+    """Return Windows CREATE_NO_WINDOW creationflags so background tasks never flash CMD."""
+    if os.name == "nt":
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if create_no_window:
+            return {"creationflags": create_no_window}
+    return {}
 
 
 @dataclass

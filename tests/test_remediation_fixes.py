@@ -16,14 +16,19 @@ from daily_automations.core.scheduler import (
 
 
 def test_app_config_anchors_to_hyphenated_clone_without_rogue_sibling(tmp_path: Path):
+    import daily_automations.core.config as config_mod
+
+    expected_pkg_root = Path(config_mod.__file__).resolve().parents[3]
     cfg = AppConfig.from_workspace(load_dotenv=False)
-    assert cfg.package_root.name == "daily-automations"
-    assert not (cfg.workspace_root / "daily_automations").exists()
+    assert cfg.package_root == expected_pkg_root
+    if expected_pkg_root.name == "daily-automations":
+        assert not (cfg.workspace_root / "daily_automations").exists()
 
     ws = tmp_path / "ws"
     (ws / "daily-automations").mkdir(parents=True)
     cfg_hyphen = AppConfig.from_workspace(ws, load_dotenv=False)
     assert cfg_hyphen.package_root == (ws / "daily-automations").resolve()
+    assert not (ws / "daily_automations").exists()
 
 
 def test_scheduler_rejects_cmd_metacharacters_and_redacts_user_paths(tmp_path: Path):
